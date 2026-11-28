@@ -1,4 +1,5 @@
 #include "Logs.h"
+#include "ConsoleOut.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -89,6 +90,8 @@ namespace NMLog
 #else
 #define NM_LOG_TIME_FORMAT "[%s] [%s] [%s] %s"
 #endif
+        // Same lock as the console's own writers, so a machine line is never cut by a log line.
+        NightMare::ConsoleOut::Guard consoleGuard;
 #if NM_LOG_OUTPUT == NM_LOG_OUTPUT_ARDUINO
         Serial.printf(NM_LOG_TIME_FORMAT "\n", stamp,
                       levelName, module != nullptr ? module : "Core", message);

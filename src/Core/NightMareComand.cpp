@@ -8,8 +8,10 @@
 #include <cmath>
 #include <cstring>
 #include <Network/Connectivity.h>
+#include <Core/ConsoleOut.h>
 #if NM_ENABLE_OTA_STREAM
 #include <Ota/OtaService.h>
+#include <Ota/OtaCodec.h>
 #endif
 #if NM_ENABLE_RESOURCES
 #include "ResourcesManager.h"
@@ -707,6 +709,14 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
             result.response = "ERROR: " + result.response;
         return result;
     }
+#endif
+
+#if NM_ENABLE_OTA_STREAM
+    // `OTA DATA` carries a whole chunk as base64 (724 characters for 512 bytes), more than
+    // NM_MAX_MESSAGE_LEN, and has no use for the tokenizer: it is checked against its own
+    // limit and decoded in place. Every other OTA command takes the normal path.
+    if (NightMare::Ota::isDataLine(message))
+        return NightMare::Ota::executeData(message, context);
 #endif
 
     // ensureSize returns true when the message fits, so the rejection is the negated case.
@@ -1588,6 +1598,16 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
 void NightMareCommand_SerialResolver()
 {
     static std::string command;
+#if NM_ENABLE_OTA_STREAM
+    // Room for an `OTA DATA` line (see Ota::MaxDataLine); the other commands are still held to
+    // NM_MAX_MESSAGE_LEN by handleNightMareCommand(), which answers an error for a longer one
+    // instead of the silent truncation of a line that overran the buffer.
+    constexpr size_t ConsoleLineMax = NightMare::Ota::MaxDataLine > NM_MAX_MESSAGE_LEN
+                                          ? NightMare::Ota::MaxDataLine
+                                          : NM_MAX_MESSAGE_LEN;
+#else
+    constexpr size_t ConsoleLineMax = NM_MAX_MESSAGE_LEN;
+#endif
 #if !defined(ARDUINO)
     static bool configured = false;
     static bool enabled = false;
@@ -1621,7 +1641,10 @@ void NightMareCommand_SerialResolver()
     if (!started)
     {
         if (!Serial)
+        {
+            Serial.setRxBufferSize(NM_SERIAL_RX_BUFFER); // only effective before begin()
             Serial.begin(115200);
+        }
         started = true;
     }
     while (Serial.available() > 0)
@@ -1638,16 +1661,12 @@ void NightMareCommand_SerialResolver()
                 NightMareResults result = handleNightMareCommand(
                     command, NightmareContext(NM_CMD_SRC_SERIAL, "Serial"));
                 if (result.context.msgSource != NM_CMD_ANS_DO_NOT_RESPOND)
-#if defined(ARDUINO)
-                    Serial.println(result.response.c_str());
-#else
-                    std::printf("%s\n", result.response.c_str());
-#endif
+                    NightMare::ConsoleOut::writeLine(result.response); // one locked write
             }
             command.clear();
             continue;
         }
-        if (command.size() < NM_MAX_MESSAGE_LEN)
+        if (command.size() < ConsoleLineMax)
             command += next;
     }
 }

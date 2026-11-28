@@ -282,7 +282,7 @@ standard input without blocking and resolves each line ending in CR or LF,
 printing the answer to standard output.
 
 On ESP-IDF with a UART console, the first call installs that UART's driver,
-with an `NM_SERIAL_RX_BUFFER`-byte receive buffer (default 512), unless the
+with an `NM_SERIAL_RX_BUFFER`-byte receive buffer (default 512; 1024 with `NM_ENABLE_OTA_STREAM`), unless the
 application already installed one. It then routes standard input through the
 driver, so input waits in the driver's buffer between ticks instead of
 overrunning the 128-byte hardware FIFO. An application that installs the
@@ -817,6 +817,7 @@ OTA CANCEL <sid>
 OTA STATUS
 OTA CONFIRM
 OTA ROLLBACK
+OTA DATA <sid> <offset> <crc32-hex> <base64>
 ```
 
 Replies are plain text, and errors are `error <code>` with the command result false:
@@ -829,6 +830,7 @@ Replies are plain text, and errors are `error <code>` with the command result fa
 | `STATUS` | the `<device>/ota/state` JSON document |
 | `CONFIRM` | `confirmed` or `error not_ready` |
 | `ROLLBACK` | `rolling_back` or `error <code>` |
+| `DATA` | nothing when the chunk is taken; `error <code>` for a malformed line |
 
 `sid` is a non-zero decimal u32; `sender` is 1..40 characters of `A-Z a-z 0-9 @ : . _ -`;
 `flags` is `downgrade`, `dirty`, both separated by a comma, or `-`. Codes: `busy`,
@@ -836,6 +838,15 @@ Replies are plain text, and errors are `error <code>` with the command result fa
 `dirty_image`, `too_big`, `bad_manifest`, `bad_signature`, `unknown_key`, `session_mismatch`,
 `hash_mismatch`, `flash_error`, `stalled`, `cancelled`, `self_test_failed`, `not_ready`,
 `bad_args`, `no_clock`. The manifest encoding, the data topics and the state machine are
+`OTA DATA` is the serial form of the `ota/data` topic: one chunk per line, base64 of at most
+546 bytes, the CRC-32 as 8 hex digits. It is recognised before the generic tokenizer and has
+its own limit of 768 characters instead of `NM_MAX_MESSAGE_LEN`; its error codes are
+`bad_args`, `bad_sid`, `bad_offset`, `bad_crc_field`, `bad_base64`, `bad_crc` and
+`line_too_long`. A session started from the serial console answers on it: the board writes
+`@ota need <json>` and `@ota state <json>` lines to the console, one write each and never
+interleaved with log lines. A session started from any other source keeps using the MQTT
+topics. Details: [Serial transport](../architecture/ota.md#serial-transport).
+
 specified in [Firmware over the air](../architecture/ota.md).
 
 ## GATEWAY

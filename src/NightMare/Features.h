@@ -191,8 +191,13 @@
 // RX buffer of the console UART driver the serial console installs on ESP-IDF
 // when the application has not: input waiting between console polls. Must be
 // above the UART's 128-byte hardware FIFO.
+// With the OTA stream it has to hold a whole `OTA DATA` line (up to 768 characters).
 #ifndef NM_SERIAL_RX_BUFFER
+#if NM_ENABLE_OTA_STREAM
+#define NM_SERIAL_RX_BUFFER 1024
+#else
 #define NM_SERIAL_RX_BUFFER 512
+#endif
 #endif
 
 // First-boot default of the saved Wi-Fi station enable state (Config

@@ -1,7 +1,9 @@
 #include <NightMare/Features.h>
 #if NM_ENABLE_OTA_STREAM
 #include "OtaService.h"
+#include <Ota/OtaCodec.h>
 #include <Ota/OtaEngine.h>
+#include <Core/ConsoleOut.h>
 #include <Core/DeviceIdentity.h>
 #include <Core/Logs.h>
 #include <Core/PlatformClock.h>
@@ -62,6 +64,9 @@ constexpr uint16_t ThisChipId = ESP_CHIP_ID_ESP32P4;
 
 constexpr uint32_t ChunkDirect = 4096;  // a board with its own MQTT connection
 constexpr uint32_t ChunkEspNow = 2048;  // about 10 ESP-NOW fragments through a gateway
+// A serial chunk is one console line: 512 bytes are 684 base64 characters, 724 with the
+// `OTA DATA` header, inside the MaxDataLine (768) the console accepts for this command.
+constexpr uint32_t ChunkSerial = 512;
 constexpr const char *NvsNamespace = "nm_ota";
 constexpr const char *NvsKey = "boot";
 // Signature checks and image hashing need more stack than a network task has to spare.
@@ -72,6 +77,7 @@ SelfTestHandler selfTestHandler = nullptr;
 struct Outgoing
 {
     bool need;
+    Transport transport;
     std::string json;
 };
 
@@ -160,29 +166,47 @@ public:
 #endif
     }
 
-    uint8_t currentPath() override { return static_cast<uint8_t>(NightMare::GetActiveConnection()); }
-    bool linkUp(uint8_t path) override
+    uint8_t currentPath(Transport transport) override
     {
+        const uint8_t active = static_cast<uint8_t>(NightMare::GetActiveConnection());
+        if (transport == Transport::Mqtt)
+            return active;
+        // Started over serial: the board's own network path, when it has one up right now, must
+        // come back like for any update; with none, probation is healthy uptime only.
+        const bool networked =
+            NightMare::GetConnectionState() == NightMare::ConnectionState::CONNECTED;
+        return static_cast<uint8_t>((networked ? active : PathNone) | PathSerialFlag);
+    }
+    bool linkUp(uint8_t storedPath) override
+    {
+        const uint8_t path = storedPath & PathMask;
+        if (path == PathNone)
+            return true;
         if (path == static_cast<uint8_t>(NightMare::ConnectionType::AUTO))
             return NightMare::GetConnectionState() == NightMare::ConnectionState::CONNECTED;
         return NightMare::ConnectionUp(static_cast<NightMare::ConnectionType>(path));
     }
-    uint32_t chunkSize() override
+    uint32_t chunkSize(Transport transport) override
     {
+        if (transport == Transport::Serial)
+            return ChunkSerial;
         return NightMare::GetActiveConnection() == NightMare::ConnectionType::ESP_NOW ? ChunkEspNow
                                                                                        : ChunkDirect;
     }
-    void publishNeed(const std::string &json) override { outbox.push_back({true, json}); }
-    void publishState(const std::string &json) override
+    void publishNeed(Transport transport, const std::string &json) override
     {
-        // Only the newest state matters.
+        outbox.push_back({true, transport, json});
+    }
+    void publishState(Transport transport, const std::string &json) override
+    {
+        // Only the newest state per transport matters.
         for (size_t i = 0; i < outbox.size(); ++i)
-            if (!outbox[i].need)
+            if (!outbox[i].need && outbox[i].transport == transport)
             {
                 outbox.erase(outbox.begin() + i);
                 break;
             }
-        outbox.push_back({false, json});
+        outbox.push_back({false, transport, json});
     }
 
     bool loadRecord(BootRecord &record) override
@@ -245,7 +269,15 @@ void flush()
     xSemaphoreGiveRecursive(lockHandle);
     for (const Outgoing &o : out)
     {
-        if (o.need)
+        if (o.transport == Transport::Serial)
+        {
+#if NM_CONSOLE_SERIAL
+            // One string, one locked write: the line cannot be split by a log line.
+            const std::string line = machineLine(o.need ? "need" : "state", o.json);
+            NightMare::ConsoleOut::writeRaw(line.data(), line.size());
+#endif
+        }
+        else if (o.need)
             NightMare::PublishText(gDeviceIdentity.topic("ota/need"), o.json, false);
         else
             NightMare::PublishText(gDeviceIdentity.topic("ota/state"), o.json, true);
@@ -286,6 +318,7 @@ void onWorker(void (*fn)(void *), void *arg)
 struct StartCall
 {
     const NightMareMessage *message;
+    Transport transport;
     Reply reply;
 };
 
@@ -293,7 +326,7 @@ void startOnWorker(void *p)
 {
     StartCall *call = static_cast<StartCall *>(p);
     call->reply = engine->start(call->message->args[0], call->message->args[1],
-                                call->message->args[2], call->message->args[3]);
+                                call->message->args[2], call->message->args[3], call->transport);
 }
 
 void tickOnWorker(void *)
@@ -366,6 +399,32 @@ void onData(const uint8_t *payload, size_t length)
     flush();
 }
 
+NightMareResults executeData(const std::string &line, NightmareContext context)
+{
+    NightMareResults result;
+    result.context = context;
+    result.result = true;
+    DataLine parsed;
+    const LineResult parse = parseDataLine(line, parsed);
+    if (parse != LineResult::Ok)
+    {
+        // Only the line itself is judged here; the sender learns the rest from `@ota need`.
+        result.result = false;
+        result.response = std::string("error ") + lineResultName(parse);
+        return result;
+    }
+    if (begun && engine != nullptr)
+    {
+        xSemaphoreTakeRecursive(lockHandle, portMAX_DELAY);
+        engine->onChunk(parsed.sid, parsed.offset, parsed.bytes.data(), parsed.bytes.size());
+        xSemaphoreGiveRecursive(lockHandle);
+        flush();
+    }
+    // A good chunk gets no reply: one line per chunk would double the traffic on a slow port.
+    result.context.msgSource = NM_CMD_ANS_DO_NOT_RESPOND;
+    return result;
+}
+
 NightMareResults executeCommand(const NightMareMessage &message, NightmareContext context)
 {
     NightMareResults result;
@@ -377,7 +436,10 @@ NightMareResults executeCommand(const NightMareMessage &message, NightmareContex
         const std::string &sub = message.subcommand;
         if (sub == "START")
         {
-            StartCall call{&message, {false, ""}};
+            // The session answers on the transport its START arrived on.
+            const Transport transport =
+                context.msgSource == NM_CMD_SRC_SERIAL ? Transport::Serial : Transport::Mqtt;
+            StartCall call{&message, transport, {false, ""}};
             onWorker(startOnWorker, &call);
             reply = call.reply;
         }
@@ -393,7 +455,8 @@ NightMareResults executeCommand(const NightMareMessage &message, NightmareContex
             reply = engine->rollback();
         else
             reply = {false, "Usage: OTA START <sid> <sender> <manifest-b64> [downgrade,dirty] | "
-                            "COMMIT <sid> [now|at <epoch>] | CANCEL <sid> | STATUS | CONFIRM | ROLLBACK"};
+                            "COMMIT <sid> [now|at <epoch>] | CANCEL <sid> | STATUS | CONFIRM | ROLLBACK | "
+                            "DATA <sid> <offset> <crc32-hex> <base64>"};
         xSemaphoreGiveRecursive(lockHandle);
         flush();
     }

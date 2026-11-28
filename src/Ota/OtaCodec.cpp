@@ -1,5 +1,6 @@
 #include <Ota/OtaCodec.h>
 #if NM_OTA_BUILD
+#include <stdio.h>
 #include <string.h>
 
 namespace NightMare
@@ -123,6 +124,144 @@ bool hexDecode(const char *text, uint8_t *out, size_t outLength)
         out[i] = static_cast<uint8_t>((hi << 4) | lo);
     }
     return true;
+}
+
+const char *lineResultName(LineResult result)
+{
+    switch (result)
+    {
+    case LineResult::Ok: return "ok";
+    case LineResult::NotData: return "not_data";
+    case LineResult::TooLong: return "line_too_long";
+    case LineResult::BadArgs: return "bad_args";
+    case LineResult::BadSid: return "bad_sid";
+    case LineResult::BadOffset: return "bad_offset";
+    case LineResult::BadCrcField: return "bad_crc_field";
+    case LineResult::BadBase64: return "bad_base64";
+    case LineResult::BadCrc: return "bad_crc";
+    }
+    return "bad_args";
+}
+
+static bool isBlank(char c)
+{
+    return c == ' ' || c == '\t';
+}
+
+static bool wordIs(const std::string &line, size_t begin, size_t end, const char *word)
+{
+    const size_t n = strlen(word);
+    if (end - begin != n)
+        return false;
+    for (size_t i = 0; i < n; ++i)
+    {
+        char c = line[begin + i];
+        if (c >= 'a' && c <= 'z')
+            c = static_cast<char>(c - 'a' + 'A');
+        if (c != word[i])
+            return false;
+    }
+    return true;
+}
+
+// Splits `line` into blank-separated fields; returns how many were found (at most `max`).
+static size_t splitFields(const std::string &line, size_t (*bounds)[2], size_t max)
+{
+    size_t count = 0, i = 0;
+    while (i < line.size())
+    {
+        while (i < line.size() && (isBlank(line[i]) || line[i] == '\r' || line[i] == '\n'))
+            ++i;
+        if (i >= line.size())
+            break;
+        const size_t begin = i;
+        while (i < line.size() && !isBlank(line[i]) && line[i] != '\r' && line[i] != '\n')
+            ++i;
+        if (count == max)
+            return max + 1;
+        bounds[count][0] = begin;
+        bounds[count][1] = i;
+        ++count;
+    }
+    return count;
+}
+
+static bool decimalU32(const std::string &s, size_t begin, size_t end, uint32_t &out)
+{
+    if (begin >= end || end - begin > 10)
+        return false;
+    uint64_t v = 0;
+    for (size_t i = begin; i < end; ++i)
+    {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + static_cast<uint64_t>(s[i] - '0');
+    }
+    if (v > 0xFFFFFFFFULL)
+        return false;
+    out = static_cast<uint32_t>(v);
+    return true;
+}
+
+bool isDataLine(const std::string &line)
+{
+    size_t b[3][2];
+    const size_t n = splitFields(line, b, 3);
+    return n >= 2 && wordIs(line, b[0][0], b[0][1], "OTA") && wordIs(line, b[1][0], b[1][1], "DATA");
+}
+
+LineResult parseDataLine(const std::string &line, DataLine &out)
+{
+    if (!isDataLine(line))
+        return LineResult::NotData;
+    if (line.size() > MaxDataLine)
+        return LineResult::TooLong;
+    size_t b[6][2];
+    if (splitFields(line, b, 6) != 6)
+        return LineResult::BadArgs;
+    uint32_t sid = 0, offset = 0;
+    if (!decimalU32(line, b[2][0], b[2][1], sid) || sid == 0)
+        return LineResult::BadSid;
+    if (!decimalU32(line, b[3][0], b[3][1], offset))
+        return LineResult::BadOffset;
+    if (b[4][1] - b[4][0] != 8)
+        return LineResult::BadCrcField;
+    uint8_t crcBytes[4];
+    const std::string crcText = line.substr(b[4][0], 8);
+    if (!hexDecode(crcText.c_str(), crcBytes, 4))
+        return LineResult::BadCrcField;
+    const uint32_t crc = (static_cast<uint32_t>(crcBytes[0]) << 24) |
+                         (static_cast<uint32_t>(crcBytes[1]) << 16) |
+                         (static_cast<uint32_t>(crcBytes[2]) << 8) | crcBytes[3];
+    std::vector<uint8_t> bytes;
+    if (!base64Decode(line.substr(b[5][0], b[5][1] - b[5][0]), bytes) || bytes.empty())
+        return LineResult::BadBase64;
+    if (crc32(bytes.data(), bytes.size()) != crc)
+        return LineResult::BadCrc;
+    out.sid = sid;
+    out.offset = offset;
+    out.bytes.swap(bytes);
+    return LineResult::Ok;
+}
+
+std::string formatDataLine(uint32_t sid, uint32_t offset, const uint8_t *data, size_t length)
+{
+    char head[48];
+    snprintf(head, sizeof(head), "OTA DATA %lu %lu %08lx ", static_cast<unsigned long>(sid),
+             static_cast<unsigned long>(offset), static_cast<unsigned long>(crc32(data, length)));
+    return std::string(head) + base64Encode(data, length);
+}
+
+std::string machineLine(const char *kind, const std::string &json)
+{
+    std::string line = "@ota ";
+    line += kind;
+    line += ' ';
+    for (char c : json)
+        if (static_cast<uint8_t>(c) >= 0x20)
+            line += c;
+    line += '\n';
+    return line;
 }
 
 FrameResult parseDataFrame(const uint8_t *frame, size_t length, DataFrame &out)

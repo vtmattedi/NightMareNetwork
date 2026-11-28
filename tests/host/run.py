@@ -58,6 +58,10 @@ def main():
         obj = build / (name + ".o")
         run(cxx + flags + ["-std=c++17", "-c", str(SRC / "Ota" / (name + ".cpp")), "-o", str(obj)])
         objs.append(str(obj))
+    # The serial console writer (lock + single write), tested for line atomicity.
+    obj = build / "ConsoleOut.o"
+    run(cxx + flags + ["-std=c++17", "-c", str(SRC / "Core" / "ConsoleOut.cpp"), "-o", str(obj)])
+    objs.append(str(obj))
     exe = build / ("ota_host_test.exe" if os.name == "nt" else "ota_host_test")
     run(cxx + flags + ["-std=c++17", str(HERE / "ota_host_test.cpp")] + objs + ["-o", str(exe)])
     r = subprocess.run([str(exe)])

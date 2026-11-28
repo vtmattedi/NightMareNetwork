@@ -6,6 +6,7 @@
 #include <Ota/OtaProbation.h>
 #include <Ota/OtaSha256.h>
 #include <Ota/OtaWindow.h>
+#include <Core/ConsoleOut.h>
 
 #include "OtaVectors.h"
 
@@ -13,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace NightMare::Ota;
@@ -96,7 +98,9 @@ struct Fake : Platform
     bool slots = true;
     uint32_t slotBytes = 1900544;
     uint32_t chunk = 1024;
+    uint32_t serialChunk = 512;
     uint8_t path = 1;
+    uint8_t serialNetPath = PathNone; // what a serial-started update reports as its network path
     bool link = true;
     bool selfTestResult = true;
 
@@ -106,7 +110,8 @@ struct Fake : Platform
     int aborts = 0, finishes = 0;
     std::string activatedSlot, activatedNew;
     int reboots = 0, validMarks = 0;
-    std::vector<std::string> needs, states;
+    std::vector<std::string> needs, states;             // MQTT
+    std::vector<std::string> serialNeeds, serialStates; // serial console
     bool haveRecord = false;
     BootRecord stored;
     int saves = 0;
@@ -167,11 +172,20 @@ struct Fake : Platform
         return true;
     }
     void markValid() override { ++validMarks; }
-    uint8_t currentPath() override { return path; }
+    uint8_t currentPath(Transport t) override
+    {
+        return t == Transport::Serial ? static_cast<uint8_t>(serialNetPath | PathSerialFlag) : path;
+    }
     bool linkUp(uint8_t) override { return link; }
-    uint32_t chunkSize() override { return chunk; }
-    void publishNeed(const std::string &j) override { needs.push_back(j); }
-    void publishState(const std::string &j) override { states.push_back(j); }
+    uint32_t chunkSize(Transport t) override { return t == Transport::Serial ? serialChunk : chunk; }
+    void publishNeed(Transport t, const std::string &j) override
+    {
+        (t == Transport::Serial ? serialNeeds : needs).push_back(j);
+    }
+    void publishState(Transport t, const std::string &j) override
+    {
+        (t == Transport::Serial ? serialStates : states).push_back(j);
+    }
     bool loadRecord(BootRecord &r) override
     {
         if (!haveRecord)
@@ -1171,6 +1185,364 @@ static void testStatus()
     CHECK(f.states.back().find("\"received\":2048") != std::string::npos);
 }
 
+// ---------------------------------------------------------------------------------------
+// Serial transport
+
+static std::vector<uint8_t> bytesOf(size_t n, uint8_t seed = 1)
+{
+    std::vector<uint8_t> v(n);
+    for (size_t i = 0; i < n; ++i)
+        v[i] = static_cast<uint8_t>(seed + i * 7);
+    return v;
+}
+
+// Start of the CRC field of an `OTA DATA` line built by formatDataLine().
+static size_t crcAt(const std::string &line)
+{
+    return line.find(' ', line.find(' ', 9) + 1) + 1;
+}
+
+static std::string withCrc(const std::string &line, const char *crc)
+{
+    const size_t a = crcAt(line);
+    return line.substr(0, a) + crc + line.substr(a + 8);
+}
+
+static void testSerialLine()
+{
+    g_test = "serial-line";
+    const std::vector<uint8_t> data = bytesOf(512);
+    const std::string line = formatDataLine(7, 1024, data.data(), data.size());
+    DataLine d;
+    CHECK(line.compare(0, 16, "OTA DATA 7 1024 ") == 0);
+    CHECK(parseDataLine(line, d) == LineResult::Ok);
+    CHECK(d.sid == 7 && d.offset == 1024 && d.bytes == data);
+
+    // The longest line the format can produce stays inside the console limit.
+    const std::string longest = formatDataLine(4294967295u, 4294967295u, data.data(), data.size());
+    CHECK(longest.size() == 724);
+    CHECK(longest.size() <= MaxDataLine);
+    CHECK(parseDataLine(longest, d) == LineResult::Ok && d.sid == 4294967295u &&
+          d.offset == 4294967295u);
+    // A 546-byte chunk is the largest that fits; 547 is over.
+    CHECK(formatDataLine(4294967295u, 4294967295u, bytesOf(546).data(), 546).size() <= MaxDataLine);
+    CHECK(formatDataLine(4294967295u, 4294967295u, bytesOf(547).data(), 547).size() > MaxDataLine);
+
+    // Tolerated: case, extra blanks, tabs, leading blanks, line ending.
+    CHECK(parseDataLine("  ota   data\t7  1024 " + line.substr(crcAt(line)) + "\r\n", d) ==
+          LineResult::Ok);
+    CHECK(parseDataLine("Ota Data " + line.substr(9), d) == LineResult::Ok);
+    {
+        std::string up = line;
+        for (size_t i = crcAt(up); i < crcAt(up) + 8; ++i)
+            if (up[i] >= 'a' && up[i] <= 'f')
+                up[i] = static_cast<char>(up[i] - 32);
+        CHECK(parseDataLine(up, d) == LineResult::Ok);
+    }
+
+    // isDataLine: only the words OTA DATA.
+    CHECK(isDataLine("OTA DATA") && isDataLine(" ota data 1 2 3 4"));
+    CHECK(!isDataLine("OTA STATUS") && !isDataLine("OTA") && !isDataLine("OTAX DATA 1") &&
+          !isDataLine("PING DATA") && !isDataLine(""));
+    CHECK(parseDataLine("OTA STATUS", d) == LineResult::NotData);
+
+    // Field errors.
+    CHECK(parseDataLine("OTA DATA", d) == LineResult::BadArgs);
+    CHECK(parseDataLine("OTA DATA 7 0 00000000", d) == LineResult::BadArgs);
+    CHECK(parseDataLine(line + " extra", d) == LineResult::BadArgs);
+    CHECK(parseDataLine("OTA DATA 0 0 00000000 AA==", d) == LineResult::BadSid);
+    CHECK(parseDataLine("OTA DATA x 0 00000000 AA==", d) == LineResult::BadSid);
+    CHECK(parseDataLine("OTA DATA 4294967296 0 00000000 AA==", d) == LineResult::BadSid);
+    CHECK(parseDataLine("OTA DATA -1 0 00000000 AA==", d) == LineResult::BadSid);
+    CHECK(parseDataLine("OTA DATA 7 x 00000000 AA==", d) == LineResult::BadOffset);
+    CHECK(parseDataLine("OTA DATA 7 4294967296 00000000 AA==", d) == LineResult::BadOffset);
+    CHECK(parseDataLine("OTA DATA 7 0 0000000 AA==", d) == LineResult::BadCrcField);
+    CHECK(parseDataLine("OTA DATA 7 0 000000000 AA==", d) == LineResult::BadCrcField);
+    CHECK(parseDataLine("OTA DATA 7 0 0000000g AA==", d) == LineResult::BadCrcField);
+    CHECK(parseDataLine("OTA DATA 7 0 0x000000 AA==", d) == LineResult::BadCrcField);
+
+    // Base64 errors: bad character, bad length, missing padding, non-canonical tail.
+    const uint8_t zero = 0;
+    char zeroLine[64];
+    snprintf(zeroLine, sizeof(zeroLine), "OTA DATA 7 0 %08lx ",
+             static_cast<unsigned long>(crc32(&zero, 1)));
+    const std::string z = zeroLine;
+    CHECK(parseDataLine(z + "AA==", d) == LineResult::Ok && d.bytes.size() == 1);
+    CHECK(parseDataLine(z + "AA=", d) == LineResult::BadBase64);
+    CHECK(parseDataLine(z + "AA", d) == LineResult::BadBase64);
+    CHECK(parseDataLine(z + "A!==", d) == LineResult::BadBase64);
+    CHECK(parseDataLine(z + "AB==", d) == LineResult::BadBase64); // stray bits in the tail
+    CHECK(parseDataLine(z + "AAAA=AAA", d) == LineResult::BadBase64);
+
+    // CRC: one flipped bit in the data, or a wrong CRC field.
+    {
+        std::vector<uint8_t> bad = data;
+        bad[100] ^= 1;
+        const std::string flipped = formatDataLine(7, 1024, bad.data(), bad.size());
+        const std::string crcOfGood = line.substr(crcAt(line), 8);
+        CHECK(parseDataLine(withCrc(flipped, crcOfGood.c_str()), d) == LineResult::BadCrc);
+        CHECK(parseDataLine(withCrc(line, "00000000"), d) == LineResult::BadCrc);
+    }
+    // Over the line limit, and a line a full buffer cut short.
+    CHECK(parseDataLine(line + std::string(MaxDataLine, 'A'), d) == LineResult::TooLong);
+    CHECK(parseDataLine(line.substr(0, line.size() - 7), d) != LineResult::Ok);
+    CHECK_EQ_STR(lineResultName(LineResult::BadCrc), "bad_crc");
+    CHECK_EQ_STR(lineResultName(LineResult::BadBase64), "bad_base64");
+
+    // Machine lines: one line, no control characters, one newline at the end.
+    CHECK_EQ_STR(machineLine("need", "{\"sid\":7}"), "@ota need {\"sid\":7}\n");
+    const std::string multi = machineLine("state", "{\"a\":1,\r\n\"b\":2\t}");
+    CHECK_EQ_STR(multi, "@ota state {\"a\":1,\"b\":2}\n");
+    CHECK(multi.find('\n') == multi.size() - 1);
+}
+
+// Plays the host over serial: answers every `@ota need` with `OTA DATA` lines.
+static void feedSerial(Engine &e, Fake &f, uint32_t sid, const std::vector<uint8_t> &image,
+                       int maxRounds = 100)
+{
+    size_t seen = 0;
+    for (int round = 0; round < maxRounds; ++round)
+    {
+        e.tick();
+        if (seen >= f.serialNeeds.size())
+            break;
+        for (const Range &r : parseRanges(f.serialNeeds[seen++]))
+        {
+            DataLine d;
+            const std::string line = formatDataLine(sid, r.offset, image.data() + r.offset, r.length);
+            if (parseDataLine(line, d) == LineResult::Ok)
+                e.onChunk(d.sid, d.offset, d.bytes.data(), d.bytes.size());
+        }
+    }
+}
+
+static Reply startSerial(Engine &e, uint32_t sid = 7)
+{
+    return e.start(std::to_string(sid), "nm-ota@test-pc", MANIFEST_GOOD, "", Transport::Serial);
+}
+
+static void testSerialSession()
+{
+    g_test = "serial-session";
+    Fake f;
+    Engine e(f, testKeys());
+    e.boot(ResetClass::PowerOn);
+    f.states.clear();
+    f.serialStates.clear();
+
+    CHECK_EQ_STR(startSerial(e).text, "ready 512 8");
+    CHECK(e.transport() == Transport::Serial);
+    CHECK(!f.serialStates.empty() && f.serialStates.back().find("\"chunk\":512") != std::string::npos);
+    CHECK(f.states.empty() && f.needs.empty()); // nothing goes to MQTT
+    e.tick();
+    CHECK(f.serialNeeds.size() == 1 && f.needs.empty());
+    CHECK(parseRanges(f.serialNeeds[0]).size() == 8 && parseRanges(f.serialNeeds[0])[0].length == 512);
+
+    const std::vector<uint8_t> image = makeImage();
+    feedSerial(e, f, 7, image);
+    CHECK(e.state() == State::Received && f.flash == image);
+    CHECK(f.states.empty() && f.needs.empty());
+    CHECK(f.serialStates.back().find("\"state\":\"received\"") != std::string::npos);
+
+    // A chunk for another session is ignored.
+    e.onChunk(8, 0, image.data(), 512);
+    CHECK(e.written() == IMAGE_SIZE);
+
+    CHECK(e.commit("7", "now", "").ok);
+    for (int i = 0; i < 20 && e.state() == State::Verifying; ++i)
+        tickFor(e, f, 10, 10);
+    CHECK(e.state() == State::Rebooting);
+    // The boot record says: serial, and no network path was up.
+    CHECK(f.stored.path == (PathNone | PathSerialFlag));
+    CHECK(f.states.empty());
+
+    // After the reboot the probation reports over serial.
+    Engine *n;
+    bootNewImage(f, ResetClass::Other, n);
+    CHECK(n->state() == State::Probation && n->transport() == Transport::Serial);
+    f.serialStates.clear();
+    f.states.clear();
+    n->tick();
+    CHECK(!f.serialStates.empty() && f.states.empty());
+    CHECK(f.serialStates.back().find("\"state\":\"probation\"") != std::string::npos);
+    // An MQTT reconnect still refreshes the retained document on the broker.
+    n->onConnected();
+    CHECK(!f.states.empty() && f.states.back().find("\"state\":\"probation\"") != std::string::npos);
+    // 30 minutes of uptime, no link requirement: confirmed.
+    tickFor(*n, f, HealthyTimeMs + 5000, 5000);
+    CHECK(n->state() == State::Confirmed);
+    delete n;
+}
+
+static void testSerialNetworkedProbation()
+{
+    g_test = "serial-probation-network";
+    // A board with a network path up when the update starts must get it back, as for MQTT.
+    Fake f;
+    f.serialNetPath = 1;
+    {
+        Engine e(f, testKeys());
+        e.boot(ResetClass::PowerOn);
+        CHECK(startSerial(e).ok);
+        feedSerial(e, f, 7, makeImage());
+        CHECK(e.commit("7", "now", "").ok);
+        for (int i = 0; i < 20 && e.state() == State::Verifying; ++i)
+            tickFor(e, f, 10, 10);
+    }
+    CHECK(f.stored.path == (1 | PathSerialFlag));
+    Engine *n;
+    bootNewImage(f, ResetClass::Other, n);
+    f.link = false; // the network never comes back
+    tickFor(*n, f, ReconnectWindowMs + 5000, 5000);
+    CHECK(f.activatedSlot == "ota_0"); // rolled back
+    delete n;
+
+    // A record that is no longer on probation does not keep the serial transport.
+    Fake g;
+    g.stored = f.stored;
+    g.haveRecord = true;
+    g.stored.pending[0] = 0;
+    Engine m(g, testKeys());
+    m.boot(ResetClass::PowerOn);
+    CHECK(m.transport() == Transport::Mqtt);
+}
+
+static void testTransportRouting()
+{
+    g_test = "transport-routing";
+    // An MQTT-started session keeps using MQTT even though serial exists.
+    {
+        Fake f;
+        Engine e(f, testKeys());
+        e.boot(ResetClass::PowerOn);
+        CHECK_EQ_STR(startGood(e).text, "ready 1024 8");
+        e.tick();
+        CHECK(e.transport() == Transport::Mqtt);
+        CHECK(!f.needs.empty() && f.serialNeeds.empty() && f.serialStates.empty());
+        CHECK_EQ_STR(startSerial(e).text, "error busy"); // serial cannot take it over
+        CHECK(e.transport() == Transport::Mqtt);
+        feed(e, f, 7, makeImage());
+        CHECK(e.state() == State::Received && f.serialNeeds.empty() && f.serialStates.empty());
+    }
+    // A serial session resumes over serial, and the chunk size is kept.
+    {
+        Fake f;
+        Engine e(f, testKeys());
+        e.boot(ResetClass::PowerOn);
+        CHECK(startSerial(e).ok);
+        e.tick();
+        const std::vector<uint8_t> image = makeImage();
+        DataLine d;
+        CHECK(parseDataLine(formatDataLine(7, 0, image.data(), 512), d) == LineResult::Ok);
+        e.onChunk(7, 0, d.bytes.data(), d.bytes.size());
+        CHECK(e.written() == 512);
+        CHECK_EQ_STR(startGood(e).text, "error busy"); // MQTT cannot take over a serial session
+        CHECK_EQ_STR(startSerial(e).text, "ready 512 8");
+        CHECK(e.written() == 512 && e.transport() == Transport::Serial);
+        const size_t needsBefore = f.serialNeeds.size();
+        e.tick();
+        CHECK(f.serialNeeds.size() == needsBefore + 1); // asks again at once
+        CHECK(f.needs.empty());
+        // A wrong-size chunk (1024 on a 512 session) is ignored.
+        e.onChunk(7, 512, image.data() + 512, 1024);
+        CHECK(e.written() == 512);
+        // Cancel frees the transport: a new session may start on the other one.
+        CHECK(e.cancel("7").ok);
+        CHECK_EQ_STR(startGood(e, 9).text, "ready 1024 8");
+        CHECK(e.transport() == Transport::Mqtt);
+    }
+    // Errors read the same on serial.
+    {
+        Fake f;
+        Engine e(f, testKeys());
+        e.boot(ResetClass::PowerOn);
+        CHECK_EQ_STR(e.start("0", "nm-ota@test-pc", MANIFEST_GOOD, "", Transport::Serial).text,
+                     "error bad_args");
+        f.slots = false;
+        CHECK_EQ_STR(startSerial(e).text, "error unavailable");
+    }
+}
+
+// ---- line atomicity ------------------------------------------------------------------------
+
+static std::string g_port;
+static int g_writes = 0;
+
+// A port that takes a write in two pieces with a pause between them, as a slow UART would.
+static void slowPort(const char *text, size_t length)
+{
+    ++g_writes;
+    const size_t half = length / 2;
+    g_port.append(text, half);
+    std::this_thread::yield();
+    g_port.append(text + half, length - half);
+}
+
+static void testLineAtomicity()
+{
+    g_test = "line-atomicity";
+    g_port.clear();
+    g_writes = 0;
+    NightMare::ConsoleOut::setSink(slowPort);
+    const int perThread = 300;
+    // A logger and an OTA writer share the port. Without the lock the halves would mix.
+    std::thread logger([&] {
+        for (int i = 0; i < perThread; ++i)
+        {
+            NightMare::ConsoleOut::Guard guard; // what Logs.cpp does around its printf
+            const std::string line = "[00:00:01] [INFO] [OTA] log line number " + std::to_string(i) + "\n";
+            NightMare::ConsoleOut::writeRaw(line.data(), line.size());
+        }
+    });
+    std::thread ota([&] {
+        for (int i = 0; i < perThread; ++i)
+        {
+            const std::string line = machineLine("need", "{\"sid\":7,\"ranges\":[[" + std::to_string(i) + ",512]]}");
+            NightMare::ConsoleOut::writeRaw(line.data(), line.size());
+        }
+    });
+    std::thread reply([&] {
+        for (int i = 0; i < perThread; ++i)
+            NightMare::ConsoleOut::writeRaw("ready 512 8\n", 12);
+    });
+    logger.join();
+    ota.join();
+    reply.join();
+    NightMare::ConsoleOut::setSink(nullptr);
+    CHECK(g_writes == 3 * perThread);
+
+    int logs = 0, needs = 0, replies = 0, broken = 0;
+    size_t pos = 0;
+    while (pos < g_port.size())
+    {
+        const size_t end = g_port.find('\n', pos);
+        if (end == std::string::npos)
+        {
+            ++broken;
+            break;
+        }
+        const std::string l = g_port.substr(pos, end - pos);
+        pos = end + 1;
+        if (l.compare(0, 9, "[00:00:01") == 0 && l.find("log line number ") != std::string::npos)
+            ++logs;
+        else if (l.compare(0, 10, "@ota need ") == 0 && l.back() == '}')
+            ++needs;
+        else if (l == "ready 512 8")
+            ++replies;
+        else
+            ++broken;
+    }
+    CHECK(logs == perThread && needs == perThread && replies == perThread && broken == 0);
+
+    // writeLine adds exactly one line ending.
+    g_port.clear();
+    NightMare::ConsoleOut::setSink(slowPort);
+    NightMare::ConsoleOut::writeLine("hello");
+    NightMare::ConsoleOut::setSink(nullptr);
+    CHECK(g_port == "hello\n");
+}
+
+
 int main()
 {
     testCodec();
@@ -1187,6 +1559,11 @@ int main()
     testStallResumeCancel();
     testScheduledCommit();
     testStatus();
+    testSerialLine();
+    testSerialSession();
+    testSerialNetworkedProbation();
+    testTransportRouting();
+    testLineAtomicity();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

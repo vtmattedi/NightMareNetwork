@@ -50,6 +50,44 @@ FrameResult parseDataFrame(const uint8_t *frame, size_t length, DataFrame &out);
 size_t encodeDataFrame(uint32_t sid, uint32_t offset, const uint8_t *data, size_t length,
                        uint8_t *out, size_t capacity);
 
+// ---- Serial form of the data plane: one console line per chunk -------------------------
+//   OTA DATA <sid> <offset> <crc32-hex> <base64 bytes>
+// sid and offset are decimal, the CRC is exactly 8 hex digits (either case) over the decoded
+// bytes, the base64 is canonical with padding. Fields are separated by spaces or tabs.
+// 9 + 10 + 1 + 10 + 1 + 8 + 1 + 684 (512 bytes) = 724 characters at the longest; the line
+// limit leaves room for chunks up to 546 bytes.
+constexpr size_t MaxDataLine = 768;
+
+enum class LineResult : uint8_t
+{
+    Ok,
+    NotData,     // not an `OTA DATA` line at all
+    TooLong,
+    BadArgs,     // wrong number of fields
+    BadSid,
+    BadOffset,
+    BadCrcField, // not 8 hex digits
+    BadBase64,
+    BadCrc       // the CRC does not match the decoded bytes
+};
+const char *lineResultName(LineResult result);
+
+struct DataLine
+{
+    uint32_t sid = 0;
+    uint32_t offset = 0;
+    std::vector<uint8_t> bytes;
+};
+// True when `line` starts with the words OTA DATA (any case, leading blanks allowed).
+bool isDataLine(const std::string &line);
+LineResult parseDataLine(const std::string &line, DataLine &out);
+// What a sender types; the same text parseDataLine takes (no line ending).
+std::string formatDataLine(uint32_t sid, uint32_t offset, const uint8_t *data, size_t length);
+
+// "@ota <kind> <json>\n" as one string, ready for a single write. Control characters in the
+// JSON are dropped so a document can never split into two lines.
+std::string machineLine(const char *kind, const std::string &json);
+
 inline void putU32(uint8_t *p, uint32_t v)
 {
     p[0] = static_cast<uint8_t>(v);

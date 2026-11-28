@@ -320,11 +320,66 @@ board → host   @ota need {"sid": 305419896, "ranges": [[0, 512], [512, 512]]}
 board → host   @ota state {...}
 ```
 
-Lines starting with `@ota ` are machine lines that `nm-ota` picks out of the log stream.
-The chunk size offered in `ready` is small on serial (512 bytes, about 700 characters a
-line) so a line fits the console buffer. At 115200 baud a 1.4 MB image takes about
-3 minutes; this path is for bench work and boards without a network, and `esptool` remains
-the fast way to flash over USB.
+**Line forms.** `sid` and `offset` are decimal; the CRC is exactly 8 hex digits (either
+case) of the CRC-32 (the one in the binary frame) of the decoded bytes; the bytes are
+canonical base64 with padding. Fields are separated by blanks, and the command word and
+`DATA` are case-insensitive. `OTA DATA` feeds the same engine as `ota/data`, so a chunk is
+accepted only when it is the next one in order, exactly as long as it should be, and for the
+open `sid`; anything else is dropped without a reply. A good chunk gets no reply at all (one
+line per chunk would double the traffic). A malformed line answers a plain `error <code>`
+with `bad_args`, `bad_sid`, `bad_offset`, `bad_crc_field`, `bad_base64`, `bad_crc` or
+`line_too_long`; a sender can treat it as a hint, since the receiver asks for the chunk
+again anyway.
+
+**Machine lines.** A line that starts with `@ota ` (`@ota need <json>`, `@ota state <json>`)
+is a machine line. The JSON never contains a line break. Each is handed to the port in one
+write while holding the console lock that log lines and command replies also use
+(`Core/ConsoleOut`), so a log line can never land in the middle of it. The line ending is
+`\n` on ESP-IDF consoles and `\r\n` on Arduino ones; a reader strips both. `need` has the
+same content as the MQTT document, `state` is the `ota/state` document (not retained: there
+is no broker). `OTA STATUS` returns it on demand, and a restarted sender that sends
+`OTA START` again gets `ready` and a fresh `need`.
+
+**Transport follows the session.** The engine remembers which transport accepted `START`.
+`need` and `state` go to that transport only: a session started from the serial console
+writes `@ota` lines and nothing to MQTT; a session started over MQTT, `console/in` or any
+other source keeps using `ota/need` and `ota/state`, whether or not a serial cable is
+attached. A `START` for the open session that arrives on the other transport is refused with
+`busy`, because the chunk size was fixed for the first one; `OTA CANCEL` frees the board.
+One exception: when the board reconnects to MQTT during a serial session it still publishes
+the retained `ota/state` once, so the broker's copy does not go stale. `OTA DATA` is
+accepted from any source; the `sid` is the only check.
+
+**Chunk size and limits.** `ready` offers 512 bytes and a window of 8 on serial. A 512-byte
+chunk is 684 base64 characters, so the longest `OTA DATA` line is
+`9 + 10 + 1 + 10 + 1 + 8 + 1 + 684 = 724` characters. The generic command limit
+(`NM_MAX_MESSAGE_LEN`, 512) would reject it, so `OTA DATA` is recognised before the
+tokenizer and checked against its own limit of 768 characters (`Ota::MaxDataLine`; the
+largest chunk that fits is 546 bytes). The console line buffer follows: in a build with
+`NM_ENABLE_OTA_STREAM` the serial resolver holds 768 characters instead of 512, so other
+commands between 513 and 768 characters now answer an error instead of being cut off
+silently. The receive buffer of the serial driver (`NM_SERIAL_RX_BUFFER`) defaults to 1024
+in such a build (it was 512) and is also applied to the Arduino `Serial` when the library
+starts it; an application that starts `Serial` itself must call
+`Serial.setRxBufferSize(1024)` before `begin()`, or the board loses lines whenever its loop
+is slow.
+
+**Speed and pacing.** At 115200 baud a 512-byte chunk is 724 characters, about 63 ms on the
+wire, which bounds the rate to roughly 7 KB/s: a 1.4 MB image takes about 3.5 minutes. The
+sender should write one window (8 lines, about 0.5 s) and then wait for the next
+`@ota need`; it never needs to wait between lines. If the board drops a line, the
+receiver's own 4-second retry fixes it. This path is for bench work and boards without a
+network, and `esptool` remains the fast way to flash over USB. On a USB-CDC console the host
+must keep the port open and read it: a console nobody reads can block a write for a moment
+and then drop it.
+
+**What `nm-ota --serial` has to do.** Open the port at 115200 8N1 without toggling DTR/RTS
+into a reset, send commands as `<line>\n`, read lines and treat those starting with `@ota `
+as machine lines (everything else is log output or a command reply such as `ready 512 8`,
+`verifying` or `error <code>`). Send `OTA START` and wait for its reply before the first
+`OTA DATA`. Answer each `@ota need` by sending the requested ranges as `OTA DATA` lines, in
+order. After `OTA COMMIT` the board reboots and the port disappears for a few seconds
+(re-open it); `@ota state` lines then report `probation` and `confirmed`.
 
 ### Capability
 
@@ -374,6 +429,14 @@ it. Both times are fixed in the library:
 1. **Reconnect within 5 minutes** over the same path the image arrived on: MQTT for a
    Wi-Fi board, an authenticated gateway session for an ESP-NOW child. The path is the
    active connection when `START` was accepted and is kept in the boot record.
+   **Started over serial:** if the board has a network connection up when `START` is
+   accepted, that connection is the path and the rule above applies unchanged (a USB cable
+   does not excuse an image that cannot reach the network). If it has none (a board without
+   a network, or one that is offline), no path is required: the 5-minute window does not
+   apply and probation is the healthy uptime alone, 30 minutes without a crash, watchdog
+   reset or failed self-test. The boot record keeps a flag that the update was serial (the
+   top bit of its path byte), so the probation and its result are reported as `@ota state`
+   lines on the console.
 2. **Stay up for 30 minutes** with that link (the 30 minutes start when it first comes up,
    and a drop longer than 5 minutes rolls back), without a crash, a watchdog reset or an
    application self-test failure: `NightMare::Ota::OnSelfTest(bool (*)())` lets the
@@ -478,7 +541,7 @@ bootloader fallback, ESP-NOW delivery of a 2 KB chunk, and the timing of verific
    `login` profiles, `list`, `info`, `flash` (`--stage`, `--at`, `--allow-downgrade`,
    `--allow-dirty`), `commit`, `cancel`, `confirm`, `rollback`, `status`, `watch`, and a
    PlatformIO upload hook (`pio run -t upload --upload-port <address>`).
-3. **OTA-T2:** the serial transport, in the library and in `nm-ota` (`--serial COM22`).
+3. **OTA-T2:** the serial transport, in the library (done) and in `nm-ota` (`--serial COM22`).
 4. **OTA-F1:** enable on Sherlock, Watson and Dashboard; bench in namespace `turing`: a
    Wi-Fi board, an ESP-NOW child behind Holmes, a bad image that must roll back, a
    wrong-board image that must be refused, cancel and disconnect mid-transfer.

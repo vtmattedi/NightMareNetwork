@@ -29,6 +29,11 @@ void tick();
 void onConnected();
 void onData(const uint8_t *payload, size_t length);
 
+// One `OTA DATA <sid> <offset> <crc32-hex> <base64>` console line, the serial form of ota/data.
+// A good chunk answers nothing (context.msgSource is NM_CMD_ANS_DO_NOT_RESPOND); a malformed
+// line answers `error <code>`.
+NightMareResults executeData(const std::string &line, NightmareContext context);
+
 // The OTA command (START, COMMIT, CANCEL, STATUS, CONFIRM, ROLLBACK).
 NightMareResults executeCommand(const NightMareMessage &message, NightmareContext context);
 

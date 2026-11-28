@@ -8,6 +8,11 @@ namespace NightMare
 {
 namespace Ota
 {
+const char *transportName(Transport transport)
+{
+    return transport == Transport::Serial ? "serial" : "mqtt";
+}
+
 const char *stateName(State state)
 {
     switch (state)
@@ -204,7 +209,7 @@ void Engine::publish(bool force)
         return;
     if (!force && now - lastStateMs_ < StatePublishMs)
         return;
-    platform_.publishState(stateJson());
+    platform_.publishState(transport_, stateJson());
     lastStateMs_ = now;
     stateDirty_ = false;
 }
@@ -263,6 +268,11 @@ void Engine::boot(ResetClass reset)
         onBoot(record_, reset, platform_.runningSlot(), platform_.runningVersion());
     if (outcome.changed)
         platform_.saveRecord(record_);
+    // An update that was started over serial reports its probation (or rollback) over serial too.
+    transport_ = (outcome.probation || outcome.rollbackNow || outcome.rolledBack) &&
+                         (record_.path & PathSerialFlag) != 0
+                     ? Transport::Serial
+                     : Transport::Mqtt;
     if (outcome.rolledBack)
     {
         // The new image never ran; say so, once, in the state document.
@@ -285,13 +295,18 @@ void Engine::boot(ResetClass reset)
 
 void Engine::onConnected()
 {
-    publish(true);
+    // The retained document on the broker has to stay true even when the session itself talks
+    // over serial; a network session publishes it as always.
+    if (transport_ == Transport::Serial)
+        platform_.publishState(Transport::Mqtt, stateJson());
+    else
+        publish(true);
     if (state_ == State::Receiving)
         lastNeedMs_ = platform_.nowMs() - NeedRetryMs; // ask again on the next tick
 }
 
 Reply Engine::start(const std::string &sidText, const std::string &sender,
-                    const std::string &manifestB64, const std::string &flags)
+                    const std::string &manifestB64, const std::string &flags, Transport transport)
 {
     if (!platform_.slotsAvailable())
         return fail(Error::Unavailable);
@@ -305,6 +320,10 @@ Reply Engine::start(const std::string &sidText, const std::string &sender,
     if ((state_ == State::Receiving || state_ == State::Paused) && sid == sid_ &&
         manifestB64 == manifestB64_)
     {
+        // The chunk size was fixed for the transport that opened the session (512 on serial);
+        // another transport would have to renegotiate it. Cancel and start again instead.
+        if (transport != transport_)
+            return fail(Error::Busy);
         sender_ = sender;
         if (state_ == State::Paused)
             setState(State::Receiving, false);
@@ -355,10 +374,11 @@ Reply Engine::start(const std::string &sidText, const std::string &sender,
     manifestBody_ = body;
     allowDowngrade_ = downgrade;
     allowDirty_ = dirty;
-    path_ = platform_.currentPath();
+    transport_ = transport;
+    path_ = platform_.currentPath(transport);
     error_ = Error::None;
     commitAt_ = 0;
-    uint32_t chunk = platform_.chunkSize();
+    uint32_t chunk = platform_.chunkSize(transport);
     if (chunk < 256)
         chunk = 256;
     if (chunk > 32768)
@@ -387,7 +407,7 @@ void Engine::sendNeed(const std::vector<Range> &ranges)
         j += '[' + std::to_string(ranges[i].offset) + ',' + std::to_string(ranges[i].length) + ']';
     }
     j += "]}";
-    platform_.publishNeed(j);
+    platform_.publishNeed(transport_, j);
     lastNeedMs_ = platform_.nowMs();
 }
 
@@ -396,19 +416,28 @@ void Engine::onData(const uint8_t *payload, size_t length)
     if (state_ != State::Receiving && state_ != State::Paused)
         return;
     DataFrame frame;
-    if (parseDataFrame(payload, length, frame) != FrameResult::Ok || frame.sid != sid_)
+    if (parseDataFrame(payload, length, frame) != FrameResult::Ok)
+        return;
+    onChunk(frame.sid, frame.offset, frame.data, frame.length);
+}
+
+void Engine::onChunk(uint32_t sid, uint32_t offset, const uint8_t *data, size_t length)
+{
+    if (state_ != State::Receiving && state_ != State::Paused)
+        return;
+    if (sid != sid_ || data == nullptr)
         return;
     // Only the next chunk, exactly as long as it should be. A duplicate, an early one or a
     // chunk of another size is dropped; the receiver asks again when it stays quiet.
-    if (!window_.accepts(frame.offset, static_cast<uint32_t>(frame.length)))
+    if (!window_.accepts(offset, static_cast<uint32_t>(length)))
         return;
-    if (!platform_.flashWrite(frame.data, frame.length))
+    if (!platform_.flashWrite(data, length))
     {
         closeSession(Error::FlashError);
         return;
     }
     std::vector<Range> more;
-    window_.advance(static_cast<uint32_t>(frame.length), more);
+    window_.advance(static_cast<uint32_t>(length), more);
     lastProgressMs_ = platform_.nowMs();
     if (state_ == State::Paused)
         state_ = State::Receiving;
