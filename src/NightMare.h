@@ -51,6 +51,9 @@
 #if NM_ENABLE_OTA
 #include <Util/OTA.h>
 #endif
+#if NM_ENABLE_OTA_STREAM
+#include <Ota/OtaService.h>
+#endif
 #if NM_ENABLE_HTTP
 #include <HTTP/http.h>
 #endif

@@ -95,6 +95,15 @@
 #if NM_ENABLE_OTA && !defined(ARDUINO)
 #error "NM_ENABLE_OTA requires the Arduino framework; other NightMare modules support ESP-IDF"
 #endif
+// Firmware updates streamed over NightMare Network itself (src/Ota, docs/architecture/ota.md):
+// receiver, signature check, probation and rollback. Works on both frameworks and is
+// independent of NM_ENABLE_OTA above, the ArduinoOTA wrapper kept for the bench.
+// NM_OTA_TRUSTED_KEYS lists the Ed25519 public keys an image may be signed with, as
+//   #define NM_OTA_TRUSTED_KEYS {"nm-2026", "<64 hex digits>"}, {"nm-2027", "<64 hex digits>"},
+// (a comma after every entry). Without keys the board refuses every image.
+#ifndef NM_ENABLE_OTA_STREAM
+#define NM_ENABLE_OTA_STREAM 0
+#endif
 #ifndef NM_ENABLE_HTTP
 #define NM_ENABLE_HTTP 0
 #endif
@@ -324,6 +333,15 @@
 #endif
 #if NM_ENABLE_OTA && !NM_ENABLE_SETTINGS
 #error "NM_ENABLE_OTA requires NM_ENABLE_SETTINGS"
+#endif
+#if NM_ENABLE_OTA_STREAM && !NM_ENABLE_NETWORK
+#error "NM_ENABLE_OTA_STREAM requires NM_ENABLE_NETWORK: the image travels over the transport"
+#endif
+#if NM_ENABLE_OTA_STREAM && !NM_ENABLE_CONSOLE
+#error "NM_ENABLE_OTA_STREAM requires NM_ENABLE_CONSOLE: it is controlled with the OTA command"
+#endif
+#if NM_ENABLE_OTA_STREAM && !NM_ENABLE_SETTINGS
+#error "NM_ENABLE_OTA_STREAM requires NM_ENABLE_SETTINGS (NVS for the boot record)"
 #endif
 #if NM_ENABLE_HTTP && !NM_ENABLE_NETWORK
 #error "NM_ENABLE_HTTP requires NM_ENABLE_NETWORK"

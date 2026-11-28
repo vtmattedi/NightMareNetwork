@@ -8,6 +8,9 @@
 #include "DocumentPayload.h"
 #include <NightMare/HardwareProfile.h>
 #include <Network/NmConnection.h>
+#if NM_ENABLE_OTA_STREAM
+#include <Ota/OtaService.h>
+#endif
 #include <Network/GatewayCandidate.h>
 #include <Network/NmConnectionInternal.h>
 #include <esp_system.h>
@@ -627,9 +630,20 @@ void TelemetryService::appendBuild(JsonObject dst) const
     features["telemetry"] = NM_ENABLE_TELEMETRY != 0;
     features["time_sync"] = NM_ENABLE_TIME_SYNC != 0;
     features["ota"] = NM_ENABLE_OTA != 0;
+    features["ota_stream"] = NM_ENABLE_OTA_STREAM != 0;
     features["http"] = NM_ENABLE_HTTP != 0;
     features["websocket"] = NM_ENABLE_WEBSOCKET != 0;
     features["lvgl"] = NM_ENABLE_LVGL != 0;
+}
+
+// Capability of the OTA stream service; see docs/architecture/ota.md.
+void TelemetryService::appendOta(JsonObject dst) const
+{
+#if NM_ENABLE_OTA_STREAM
+    NightMare::Ota::describe(dst);
+#else
+    dst["available"] = false;
+#endif
 }
 
 // Only facts that never need refreshing during the boot. Uptime, time sync and
@@ -755,6 +769,7 @@ TelemetryResult TelemetryService::getInfo(InfoType type) const
         appendHardware(doc["hardware"].to<JsonObject>());
         appendBuild(doc["build"].to<JsonObject>());
         appendBoot(doc["boot"].to<JsonObject>());
+        appendOta(doc["ota"].to<JsonObject>());
         break;
     case InfoType::IDENTITY:
         appendIdentity(doc.to<JsonObject>());

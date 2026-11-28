@@ -22,6 +22,9 @@
 #if NM_ENABLE_CONSOLE
 #include <Core/NightMareCommand.h>
 #endif
+#if NM_ENABLE_OTA_STREAM
+#include <Ota/OtaService.h>
+#endif
 
 namespace
 {
@@ -124,6 +127,11 @@ void onConnected()
     subscriptionsComplete = NightMare::TransportSubscribe("Control/time") &&
                             subscriptionsComplete;
 #endif
+#if NM_ENABLE_OTA_STREAM
+    subscriptionsComplete = NightMare::TransportSubscribe(
+                                gDeviceIdentity.topic("ota/data").c_str()) &&
+                            subscriptionsComplete;
+#endif
     // Presence reassertion; see reassertPresence(). The gateway candidate's
     // +/status filter usually covers it already, so this costs nothing new.
     subscriptionsComplete = NightMare::TransportSubscribe(gDeviceIdentity.topic("status").c_str()) &&
@@ -150,6 +158,9 @@ void onConnected()
 #if NM_ENABLE_CONSOLE
     firstConnection = false;
 #endif
+#if NM_ENABLE_OTA_STREAM
+    NightMare::Ota::onConnected();
+#endif
 }
 
 // The framework routes. True when one of them took the message.
@@ -173,6 +184,15 @@ bool routeFramework(const std::string &fullTopic, const std::string &payload, bo
 #if NM_ENABLE_TIME_SYNC
     if (fullTopic == "Control/time")
         return syncTime(payload);
+#endif
+
+#if NM_ENABLE_OTA_STREAM
+    // Binary image chunks for this device only; the payload is raw bytes, not text.
+    if (addressedHere && relative == "ota/data")
+    {
+        NightMare::Ota::onData(reinterpret_cast<const uint8_t *>(payload.data()), payload.length());
+        return true;
+    }
 #endif
 
 #if NM_ENABLE_CONSOLE

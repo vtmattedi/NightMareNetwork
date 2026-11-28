@@ -36,6 +36,9 @@
 #if NM_ENABLE_GATEWAY
 #include <Gateway/NightMareGateway.h>
 #endif
+#if NM_ENABLE_OTA_STREAM
+#include <Ota/OtaService.h>
+#endif
 
 namespace
 {
@@ -255,6 +258,10 @@ void startNightMareESP()
     gDeviceIdentity.begin();
     if (!configManager().restore())
         LOG_ERROR("NM", "Could not restore persistent Config values");
+#if NM_ENABLE_OTA_STREAM
+    // Probation starts here; crash resets of a new image are counted from this point.
+    NightMare::Ota::begin();
+#endif
 #if NM_ENABLE_RESOURCES
     if (!gResourcesManager.bindEnlisted())
         LOG_ERROR("NM", "One or more declared Resources could not be bound");
@@ -315,6 +322,9 @@ void tickNightMareESP()
     processOneSystemRequest();
 #if NM_ENABLE_NETWORK
     NightMare::ConnectionTick();
+#endif
+#if NM_ENABLE_OTA_STREAM
+    NightMare::Ota::tick();
 #endif
 #if NM_ENABLE_WIFI
     NightMare::WiFiIP_tick();

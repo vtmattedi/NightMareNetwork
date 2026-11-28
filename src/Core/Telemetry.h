@@ -91,6 +91,7 @@ private:
     void appendHardware(JsonObject dst) const;
     void appendBuild(JsonObject dst) const;
     void appendBoot(JsonObject dst) const;
+    void appendOta(JsonObject dst) const;
     void appendSystem(JsonObject dst) const;
     void appendNetwork(JsonObject dst) const;
     void buildNamedHardware(JsonDocument &doc) const;

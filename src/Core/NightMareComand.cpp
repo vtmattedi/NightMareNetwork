@@ -8,6 +8,9 @@
 #include <cmath>
 #include <cstring>
 #include <Network/Connectivity.h>
+#if NM_ENABLE_OTA_STREAM
+#include <Ota/OtaService.h>
+#endif
 #if NM_ENABLE_RESOURCES
 #include "ResourcesManager.h"
 #endif
@@ -751,6 +754,10 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
 #if NM_ENABLE_GATEWAY
     if (parsedMsg.command == "GATEWAY")
         return executeGatewayCommand(parsedMsg, context);
+#endif
+#if NM_ENABLE_OTA_STREAM
+    if (parsedMsg.command == "OTA")
+        return NightMare::Ota::executeCommand(parsedMsg, context);
 #endif
 #if NM_ENABLE_TELEMETRY
     // HW returns the readable configuration; HW PUBLISH republishes it.
