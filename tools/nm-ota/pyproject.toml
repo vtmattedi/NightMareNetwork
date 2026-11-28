@@ -11,6 +11,7 @@ license = { text = "MIT" }
 dependencies = [
     "paho-mqtt>=2.0,<3",       # MQTT 3.1.1 client (callback API v2)
     "cryptography>=42",        # Ed25519 signing; esptool already depends on it
+    "pyserial>=3.5",           # the serial transport (--serial COMx)
     "keyring>=24",             # broker password in Windows Credential Manager / Keychain / Secret Service
 ]
 

@@ -541,7 +541,7 @@ bootloader fallback, ESP-NOW delivery of a 2 KB chunk, and the timing of verific
    `login` profiles, `list`, `info`, `flash` (`--stage`, `--at`, `--allow-downgrade`,
    `--allow-dirty`), `commit`, `cancel`, `confirm`, `rollback`, `status`, `watch`, and a
    PlatformIO upload hook (`pio run -t upload --upload-port <address>`).
-3. **OTA-T2:** the serial transport, in the library (done) and in `nm-ota` (`--serial COM22`).
+3. **OTA-T2:** the serial transport, in the library and in `nm-ota` (`--serial COM22`), both done.
 4. **OTA-F1:** enable on Sherlock, Watson and Dashboard; bench in namespace `turing`: a
    Wi-Fi board, an ESP-NOW child behind Holmes, a bad image that must roll back, a
    wrong-board image that must be refused, cancel and disconnect mid-transfer.

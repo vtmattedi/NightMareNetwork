@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, config, devices, keys, nmfw, pack as packer, sender
+from . import __version__, config, devices, keys, nmfw, pack as packer, sender, serial_link, serial_sender
 from . import manifest as mf
 from .errors import NmOtaError
 from .mqtt import Bus
@@ -21,6 +21,17 @@ def open_bus(args):
     bus = Bus(profile, config.get_password(profile))
     eprint("connecting to %s as %s (namespace %s)" % (profile.broker, bus.client_id, profile.ns or "-"))
     return bus.connect()
+
+
+def with_serial(args, fn):
+    """Run fn(link) on the serial console named by --serial."""
+    eprint("opening %s at %d baud" % (args.serial, args.baud))
+    link = serial_link.SerialLink(args.serial, args.baud)
+    try:
+        rc = fn(link)
+        return rc if isinstance(rc, int) else 0
+    finally:
+        link.close()
 
 
 def with_device(args, fn):
@@ -168,6 +179,9 @@ def cmd_info(args):
 
 
 def cmd_status(args):
+    if args.serial:
+        return with_serial(args, serial_sender.status)
+
     def run(bus, dev):
         print("address  %s\nlabel    %s\nonline   %s\nvia      %s" % (
             dev.address, dev.label or "-", dev.online, json.dumps(dev.status.get("via")) if dev.status.get("via")
@@ -179,12 +193,23 @@ def cmd_status(args):
 
 
 def cmd_flash(args):
+    if args.serial and args.file is None:        # `flash --serial COM3 fw.bin`: the one name is the file
+        args.file, args.device = args.device, None
+    if not args.file or not (args.serial or args.device):
+        raise NmOtaError("flash needs a firmware file and a device address or label (or --serial PORT)")
     if args.file.lower().endswith(".nmfw"):
         m, wire, binary = nmfw.load(Path(args.file).read_bytes())
     else:
         args.firmware = args.file
         m, wire, binary = _pack_from_args(args)
     eprint("image: " + _describe(m))
+
+    if args.serial:
+        at = sender.parse_at(args.at) if args.at else None
+        return with_serial(args, lambda link: serial_sender.flash(
+            link, wire, binary, sender_label=sender.check_sender(args.sender or sender.default_sender()),
+            allow_downgrade=args.allow_downgrade, allow_dirty=args.allow_dirty, stage=args.stage, at=at,
+            idle_timeout=args.idle_timeout))
 
     def run(bus, dev):
         at = sender.parse_at(args.at) if args.at else None
@@ -196,26 +221,39 @@ def cmd_flash(args):
 
 def cmd_commit(args):
     at = sender.parse_at(args.at) if args.at else None
+    if args.serial:
+        return with_serial(args, lambda link: serial_sender.commit(link, at))
     return with_device(args, lambda bus, dev: sender.commit(bus, dev.address, at))
 
 
 def cmd_cancel(args):
+    if args.serial:
+        return with_serial(args, serial_sender.cancel)
     return with_device(args, lambda bus, dev: sender.cancel(bus, dev.address))
 
 
 def cmd_confirm(args):
+    if args.serial:
+        return with_serial(args, lambda link: serial_sender.simple(link, "OTA CONFIRM"))
     return with_device(args, lambda bus, dev: sender.simple(bus, dev.address, "OTA CONFIRM"))
 
 
 def cmd_rollback(args):
+    if args.serial:
+        return with_serial(args, lambda link: serial_sender.simple(link, "OTA ROLLBACK"))
     return with_device(args, lambda bus, dev: sender.simple(bus, dev.address, "OTA ROLLBACK"))
 
 
 def cmd_watch(args):
+    if args.serial:
+        return with_serial(args, lambda link: serial_sender.watch(link, args.timeout))
     return with_device(args, lambda bus, dev: sender.watch(bus, dev.address, args.timeout))
 
 
 # ---------------------------------------------------------------------------- parser
+SERIAL_COMMANDS = ("status", "flash", "commit", "cancel", "confirm", "rollback", "watch")
+
+
 def build_parser():
     ap = argparse.ArgumentParser(prog="nm-ota", description="Pack, sign and flash NightMare firmware over MQTT.")
     ap.add_argument("--version", action="version", version="nm-ota " + __version__)
@@ -228,7 +266,13 @@ def build_parser():
             p.add_argument("--ns", help="namespace (selects the login profile; '-' = legacy, no namespace)")
             p.add_argument("--profile", help="profile name (default: the default profile)")
         if device:
-            p.add_argument("device", help="device address or label")
+            p.add_argument("device", nargs="?" if name in SERIAL_COMMANDS else None,
+                           help="device address or label" + (" (not used with --serial)"
+                                                             if name in SERIAL_COMMANDS else ""))
+        if name in SERIAL_COMMANDS:
+            p.add_argument("--serial", metavar="PORT", help="use the board's serial console (COM22, /dev/ttyUSB0) "
+                           "instead of MQTT; needs no broker login")
+            p.add_argument("--baud", type=int, default=115200, help="serial baud rate (default 115200)")
         return p
 
     p = add("keygen", cmd_keygen, "create an Ed25519 signing key in the user config dir")
@@ -270,7 +314,7 @@ def build_parser():
     add("status", cmd_status, "print a device's status and OTA session", net=True, device=True)
 
     p = add("flash", cmd_flash, "send an image and activate it", net=True, device=True)
-    p.add_argument("file", help=".nmfw, or firmware.bin (packed on the fly)")
+    p.add_argument("file", nargs="?", help=".nmfw, or firmware.bin (packed on the fly)")
     p.add_argument("--stage", action="store_true", help="stop when the image is received; commit later")
     p.add_argument("--at", help="schedule the commit: epoch, +10m, or 2026-12-01T03:00 (local)")
     p.add_argument("--allow-downgrade", action="store_true")
@@ -292,6 +336,8 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
+        if hasattr(args, "serial") and not args.serial and getattr(args, "device", "-") is None and args.cmd != "flash":
+            raise NmOtaError("%s needs a device address or label, or --serial PORT" % args.cmd)
         return args.fn(args) or 0
     except NmOtaError as e:
         eprint("error: %s" % e)

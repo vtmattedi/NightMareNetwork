@@ -233,7 +233,11 @@ def _initial_state(q, wait=1.5):
     return state
 
 
-def _transfer(bus, q, device, sid, binary, chunk, restart, idle_timeout, progress_stream):
+def _transfer(bus, q, device, sid, binary, chunk, restart, idle_timeout, progress_stream, send=None):
+    """The receiver-driven loop. `send(offset, data)` carries one chunk (default: ota/data on `bus`)."""
+    if send is None:
+        def send(o, data):
+            bus.publish(device, "ota/data", frame(sid, o, data), qos=1)
     size = len(binary)
     progress = Progress(size, progress_stream)
     t_start = last_start = last_activity = time.monotonic()
@@ -257,7 +261,7 @@ def _transfer(bus, q, device, sid, binary, chunk, restart, idle_timeout, progres
                 for off, length in ranges:
                     end = min(off + length, size)
                     for o in range(off, end, chunk):
-                        bus.publish(device, "ota/data", frame(sid, o, binary[o:min(o + chunk, end)]), qos=1)
+                        send(o, binary[o:min(o + chunk, end)])
             elif topic.endswith("/ota/state"):
                 state = doc
                 if doc.get("sid") == sid:
@@ -315,17 +319,36 @@ def _await_boot(q, sid, version, timeout):
 def watch(bus, device, timeout=2400.0, out=print):
     """Follow probation. Returns 0 when confirmed, 3 when rolled back."""
     sub = bus.subscribe("%s/ota/state" % device)
+    try:
+        return _watch(sub.q, device, timeout, out)
+    finally:
+        bus.unsubscribe(sub)
+
+
+def _watch(q, device, timeout, out, poll=None):
+    """The watch loop over a queue of (topic, payload, retained). `poll()` may return a state payload to use
+    when the queue has been quiet for a while (serial: the board's lines can be missed during a reboot)."""
     end = time.monotonic() + timeout
     shown = None
     first = True
+    quiet_since = time.monotonic()
     try:
         while time.monotonic() < end:
             try:
-                _, payload, _ = sub.q.get(timeout=1.0)
+                topic, payload, _ = q.get(timeout=1.0)
+                quiet_since = time.monotonic()
+                if not topic.endswith("/ota/state"):
+                    continue
             except queue.Empty:
-                if first and time.monotonic() > end - timeout + 3:
-                    raise NmOtaError("%s publishes no OTA state (offline, or no OTA support)" % device)
-                continue
+                if poll is not None and time.monotonic() - quiet_since > 4.0:
+                    quiet_since = time.monotonic()
+                    payload = poll()
+                    if payload is None:
+                        continue
+                else:
+                    if first and time.monotonic() > end - timeout + 3 and poll is None:
+                        raise NmOtaError("%s publishes no OTA state (offline, or no OTA support)" % device)
+                    continue
             first = False
             doc = _json(payload)
             boot = doc.get("boot") or {}
@@ -348,5 +371,5 @@ def watch(bus, device, timeout=2400.0, out=print):
             if st == "idle":
                 return 0
     finally:
-        bus.unsubscribe(sub)
+        pass
     raise NmOtaError("still on probation after %.0f s" % timeout)

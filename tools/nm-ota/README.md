@@ -48,6 +48,19 @@ MQTTP, answers the board's `ota/need` requests with `ota/data` frames, resumes w
 restarted `nm-ota` re-attaches to its own open session), commits (`now`, `--at`, or `--stage` to stop at
 `received`) and waits until the board is back on the new version on probation.
 
+## Serial
+
+`flash`, `status`, `commit`, `cancel`, `confirm`, `rollback` and `watch` take `--serial PORT [--baud N]`
+(default 115200) instead of a device: `nm-ota flash --serial COM22 fw.nmfw`. No broker login is
+needed; the board's own firmware (with `NM_CONSOLE_SERIAL`) must be on the port. The same
+commands are typed on the console and the image goes as `OTA DATA <sid> <offset> <crc32-hex>
+<base64>` lines of 512 bytes; the board answers with `@ota need {...}` / `@ota state {...}` lines,
+which are picked out of the log stream (log lines and command replies are told apart, see
+`serial_link.py`). DTR/RTS are held low so opening the port does not reset the board. The port
+may vanish while the board reboots (USB-CDC); it is reopened for up to 30 s and the state is
+asked with `OTA STATUS`. At 115200 baud expect about 7 KB/s. Protocol:
+[Serial transport](../../docs/architecture/ota.md#serial-transport).
+
 ## PlatformIO
 
 ```ini

@@ -83,6 +83,9 @@ class FakeReceiver:
 
     def _publish_state(self):
         self.last_state_pub = time.monotonic()
+        self.bus.publish(self.addr, "ota/state", json.dumps(self._state_doc()), retain=True)
+
+    def _state_doc(self):
         busy = self.sid is not None
         doc = {"state": self.state, "sid": self.sid, "received": len(self.buf) if busy else None,
                "size": self.manifest.size if busy else None, "version": self.manifest.version if busy else None,
@@ -95,7 +98,7 @@ class FakeReceiver:
             doc["commitAt"] = self.commit_at
         if self.reason:
             doc["boot"]["reason"] = self.reason
-        self.bus.publish(self.addr, "ota/state", json.dumps(doc), retain=True)
+        return doc
 
     # ------------------------------------------------------------------ worker
     def _run(self):
@@ -200,7 +203,7 @@ class FakeReceiver:
             return "error bad_args"
         sub = words[1].upper()
         if sub == "STATUS":
-            return json.dumps({"state": self.state, "sid": self.sid})
+            return json.dumps(self._state_doc())
         if sub == "START":
             return self._start(words[2:])
         if sub == "COMMIT":
