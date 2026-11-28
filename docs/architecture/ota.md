@@ -8,7 +8,8 @@ order: 60
 # Firmware over the air (OTA)
 
 **Status:** receiver side implemented in the library (OTA-L1, `NM_ENABLE_OTA_STREAM`,
-`src/Ota/`); the sender tools (`nm-ota`, the backend) are later tasks. Replaces the ArduinoOTA
+`src/Ota/`); the MQTT sender `nm-ota` (OTA-T1, `tools/nm-ota/`) is implemented, the serial
+transport and the backend are later tasks. Replaces the ArduinoOTA
 wrapper in `src/Util/OTA.cpp` as the way to update boards in the field; ArduinoOTA
 (`NM_ENABLE_OTA`) stays available for the bench only and is independent of this service.
 Where this page and the code differ, the code is right; see [Implementation](#implementation).
@@ -132,11 +133,43 @@ The signature is Ed25519 (RFC 8032, "pure" mode) over the **domain prefix**
 manifest signature from being valid for anything else the same key might sign. The
 parser is strict: an unknown format, an unknown flag bit, a bad string, a length that does
 not match, or trailing bytes make the manifest `bad_manifest`. The longest possible manifest is
-254 bytes (340 base64 characters), so `OTA START` fits `NM_MAX_MESSAGE_LEN` (512).
+270 bytes (360 base64 characters), so `OTA START` fits `NM_MAX_MESSAGE_LEN` (512).
 
 `tests/vectors/ota_vectors.py` is the reference implementation (it contains an RFC 8032
 signer) and generates the known-answer vectors used by `tests/host`. A signing tool must
 produce byte-identical output.
+
+### Signed file (`.nmfw`)
+
+`nm-ota pack` writes the signed image as one file, so it can be stored, copied and flashed
+later without the build tree. The container is for the PC only; the board never sees it.
+
+```text
+"NMFW"          4 bytes magic
+u8              container version, 1
+u16 LE          manifest length (the wire manifest, body || sig)
+manifest        exactly the bytes that `OTA START` carries before base64
+binary          the application image, `size` bytes
+```
+
+`nm-ota` checks the length and the SHA-256 when it loads the file; the signature is the
+board's to verify.
+
+### Declaring the board
+
+`board` must equal the hardware profile's assembly model that the firmware reports in
+`/info` `ota.board`. `nm-ota pack` takes it from `--board`, else from the project's
+`platformio.ini`, where the project states it once next to its hardware profile:
+
+```ini
+[env:esp32dev]
+custom_nm_board = ESP32 DevKitC     ; [env:<name>] first, then [env], then the only env that sets it
+```
+
+`chip` is read from the image header (`--chip` only overrides, with a warning when it disagrees).
+`lib` is the `git describe` of the NightMareNetwork the project builds with: found in
+`include/nightmarenetwork` (submodule), `lib/nightmarenetwork`, or `.pio/libdeps/*/NightMareNetwork*`
+(then `library.json`'s version, since a PlatformIO copy has no `.git`); `--lib` and `--lib-dir` override.
 
 ### Trusted keys
 
@@ -208,7 +241,7 @@ OTA ROLLBACK                        → "rolling_back": leave probation, boot th
   (`error no_clock`); an epoch already in the past means now. `CANCEL` also removes a scheduled
   commit. Errors are `error <code>` with the command result false.
 
-The whole command line is limited by `NM_MAX_MESSAGE_LEN` (512); a manifest takes at most 340
+The whole command line is limited by `NM_MAX_MESSAGE_LEN` (512); a manifest takes at most 360
 characters of it.
 
 ### Data
@@ -441,7 +474,7 @@ bootloader fallback, ESP-NOW delivery of a 2 KB chunk, and the timing of verific
 
 1. **OTA-L1 (done):** the library service (commands, window, verify, board check, probation
    and rollback, `/info` capability), host tests and known-answer vectors.
-2. **OTA-T1:** `nm-ota` over MQTT: `keygen`, `pack` (version stamp, manifest, signature),
+2. **OTA-T1 (done, `tools/nm-ota`):** `nm-ota` over MQTT: `keygen`, `pack` (version stamp, manifest, signature),
    `login` profiles, `list`, `info`, `flash` (`--stage`, `--at`, `--allow-downgrade`,
    `--allow-dirty`), `commit`, `cancel`, `confirm`, `rollback`, `status`, `watch`, and a
    PlatformIO upload hook (`pio run -t upload --upload-port <address>`).
@@ -453,6 +486,28 @@ bootloader fallback, ESP-NOW delivery of a 2 KB chunk, and the timing of verific
    USB, keeping NVS where it is.
 6. **OTA-B1/B2:** the backend as a sender (image store, rollouts, progress), then the web
    pages.
+
+## Replacing the per-project version stamp
+
+Projects (Adler, Dash-P4, Dashboard, Mycroft-headless, ...) stamp versions with
+`pre:src/Version/script.py`: it increments `src/Version/version`, rewrites `include/Version.h`
+(`VERSION`, `BUILD_TIMESTAMP`) on every upload and leaves the repository dirty. The plan, per
+project, once OTA-F1 has proven the flow (nothing here is applied to a project yet):
+
+1. Tag the current state (`v0.1.<last number>`), so `git describe` continues from the old
+   counter: `0.1.132` becomes `0.1.132+N.gHASH`.
+2. Add a pre-script that runs `nm-ota stamp`-style logic (the same `describe_project` as `pack`)
+   and writes `NM_FIRMWARE_VERSION` and `BUILD_TIMESTAMP` into the build directory
+   (`$BUILD_DIR/nm_version.h`, on the include path) instead of `include/Version.h`. It never
+   touches a tracked file, so `git status` stays clean after a build.
+3. Delete `src/Version/script.py`, `src/Version/version`, the `.version_no_increment*` markers and
+   the tracked `include/Version.h`, and drop the `pre:` line from `platformio.ini`. Code that
+   includes `Version.h` keeps working through a `Version.h` shim that includes `nm_version.h`,
+   so the sources do not change.
+4. The version shown by the device and the `version` in the manifest are then the same string by
+   construction, because both come from the same `git describe`.
+5. Add `custom_nm_board` and the upload hook (`tools/nm-ota/platformio/nm_ota_upload.py`) at the
+   same time, so one change per project moves it from ArduinoOTA/USB to `nm-ota`.
 
 ## Decided
 

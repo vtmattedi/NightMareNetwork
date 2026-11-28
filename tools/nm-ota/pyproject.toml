@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nm-ota"
+version = "0.1.0"
+description = "NightMare Network OTA tool: pack, sign and flash firmware over MQTT"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "paho-mqtt>=2.0,<3",       # MQTT 3.1.1 client (callback API v2)
+    "cryptography>=42",        # Ed25519 signing; esptool already depends on it
+    "keyring>=24",             # broker password in Windows Credential Manager / Keychain / Secret Service
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+nm-ota = "nm_ota.cli:entry"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
