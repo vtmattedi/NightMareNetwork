@@ -1,4 +1,7 @@
 import struct
+import sys
+
+sys.dont_write_bytecode = True   # importing tests/vectors must not leave __pycache__ in the library
 import uuid
 from pathlib import Path
 
