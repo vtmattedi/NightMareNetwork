@@ -241,8 +241,8 @@ decide who can talk to a board; the signature decides what it will run.
 5. **OTA-B1/B2:** the backend as a sender (image store, rollouts, progress), then the web
    pages.
 
-## Open
+## Decided
 
-- Where the signing private key lives: proposed on the developer's machine, used by
-  `nm-ota`, with the backend only relaying signed images.
-- Who may start an update once the backend sends: super admin only, or project admins.
+- **Signing key:** the private key lives on the developer's PC, outside every repository,
+  and only `nm-ota` uses it. The backend stores and relays signed images and never signs.
+- **Who may update:** once the backend sends updates, only a super admin may start one.
