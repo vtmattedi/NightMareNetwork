@@ -373,6 +373,9 @@ WS
 GATEWAY
     requires NM_ENABLE_GATEWAY
 
+OTA
+    requires NM_ENABLE_OTA_STREAM
+
 general built-ins
     require NM_CONSOLE_BUILTINS
 ```
@@ -801,6 +804,39 @@ transport preference.
 The ambiguous pre-decoupling forms `NETWORK SET`, `NETWORK STATE`, `NETWORK IP`,
 `NETWORK SCAN`, `NETWORK CHANGE`, `NETWORK TXPOWER`, and `NETWORK RECONNECT` are
 not aliases and return `unknown_network_command`.
+
+## OTA
+
+Firmware update by the OTA stream service ([design](../architecture/ota.md)); present only
+with `NM_ENABLE_OTA_STREAM`. Not related to `NM_ENABLE_OTA`, the ArduinoOTA wrapper.
+
+```text
+OTA START <sid> <sender> <manifest-b64> [flags]
+OTA COMMIT <sid> [now|at <epoch>]
+OTA CANCEL <sid>
+OTA STATUS
+OTA CONFIRM
+OTA ROLLBACK
+```
+
+Replies are plain text, and errors are `error <code>` with the command result false:
+
+| Command | Reply |
+|---|---|
+| `START` | `ready <chunk> <window>` or `error <code>` |
+| `COMMIT` | `verifying`, `scheduled <epoch>` or `error <code>` |
+| `CANCEL` | `cancelled` or `error <code>` |
+| `STATUS` | the `<device>/ota/state` JSON document |
+| `CONFIRM` | `confirmed` or `error not_ready` |
+| `ROLLBACK` | `rolling_back` or `error <code>` |
+
+`sid` is a non-zero decimal u32; `sender` is 1..40 characters of `A-Z a-z 0-9 @ : . _ -`;
+`flags` is `downgrade`, `dirty`, both separated by a comma, or `-`. Codes: `busy`,
+`unavailable`, `unsupported_target`, `wrong_chip`, `wrong_board`, `older_version`,
+`dirty_image`, `too_big`, `bad_manifest`, `bad_signature`, `unknown_key`, `session_mismatch`,
+`hash_mismatch`, `flash_error`, `stalled`, `cancelled`, `self_test_failed`, `not_ready`,
+`bad_args`, `no_clock`. The manifest encoding, the data topics and the state machine are
+specified in [Firmware over the air](../architecture/ota.md).
 
 ## GATEWAY
 

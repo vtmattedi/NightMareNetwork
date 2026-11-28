@@ -162,6 +162,7 @@ identity
 hardware
 build
 boot
+ota
 ```
 
 A representative structure is:
@@ -186,6 +187,13 @@ A representative structure is:
   "build": {},
   "boot": {
     "reset_reason": 1
+  },
+  "ota": {
+    "available": true,
+    "slotSize": 1900544,
+    "running": "ota_0",
+    "chip": "esp32",
+    "board": "ESP32 DevKitC"
   }
 }
 ```
@@ -298,6 +306,7 @@ jobs
 telemetry
 time_sync
 ota
+ota_stream
 http
 websocket
 lvgl
@@ -324,6 +333,7 @@ Example:
     "telemetry": true,
     "time_sync": true,
     "ota": false,
+    "ota_stream": false,
     "http": false,
     "websocket": false,
     "lvgl": false
@@ -342,6 +352,21 @@ reset_reason
 `reset_reason` is the numeric `esp_reset_reason()` value.
 
 Changing information such as uptime is intentionally not placed in `/info`.
+
+## OTA section
+
+`ota` is the capability of the [OTA stream service](../architecture/ota.md):
+
+```text
+available   true when the build has NM_ENABLE_OTA_STREAM and the partition table has two
+            application slots; otherwise false, and then no other field is reported
+slotSize    bytes of the inactive application slot, the largest image that fits
+running     label of the running slot, for example ota_0
+chip        chip model as used in OTA manifests, for example esp32s3
+board       the hardware profile's host model; unknown when it has none
+```
+
+The session and boot state are not part of `/info`: they are in `<device>/ota/state`.
 
 ## System telemetry
 

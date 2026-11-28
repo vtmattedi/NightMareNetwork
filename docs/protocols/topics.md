@@ -88,6 +88,10 @@ The current standard topic families are:
 <device>/console/controlled/<id>/in
 <device>/console/controlled/<id>/out
 
+<device>/ota/data
+<device>/ota/need
+<device>/ota/state
+
 all/console/in
 
 Control/request
@@ -113,6 +117,7 @@ NightMare uses retained messages for current state and current description.
 | `<device>/manifest/consume/msgpack` | yes | compact consume manifest |
 | `<device>/manifest/consume/json` | yes | optional readable consume manifest |
 | `<device>/resource/<name>/state` | yes | authoritative Value state |
+| `<device>/ota/state` | yes | OTA session and boot state (only with `NM_ENABLE_OTA_STREAM`) |
 
 An empty retained payload is used as a tombstone where NightMare needs to remove retained state.
 
@@ -134,9 +139,31 @@ Requests, commands, and command responses are not retained.
 | `<device>/console/out` | no | ordinary command response/status |
 | `<device>/console/controlled/<id>/in` | no | correlated command request |
 | `<device>/console/controlled/<id>/out` | no | correlated command response |
+| `<device>/ota/data` | no | binary image chunk to the device (the device subscribes) |
+| `<device>/ota/need` | no | JSON ranges the device asks the sender for |
 | `all/console/in` | no | broadcast command request |
 | `Control/request` | no | global control request, currently time sync |
 | `Control/time` | no | global time-sync response |
+
+## OTA topics
+
+Only with `NM_ENABLE_OTA_STREAM`. The three topics belong to the OTA stream service; they are
+carried like any other topic, so an ESP-NOW child uses them through its gateway unchanged.
+The full protocol, the size and timing rules and the state document are in
+[Firmware over the air](../architecture/ota.md#wire-protocol).
+
+```text
+<device>/ota/data    sender -> device, binary, not retained
+                     "NO" | ver u8 (1) | sid u32 | offset u32 | crc32 u32 | bytes   (little-endian)
+<device>/ota/need    device -> sender, JSON, not retained
+                     {"sid": 305419896, "ranges": [[0, 2048], [2048, 2048]]}
+<device>/ota/state   device -> everyone, JSON, retained
+```
+
+`ota/data` is the only binary payload the framework consumes: the router passes the raw bytes
+(length included) to the service and the message does not reach the application handler.
+`crc32` is the zlib CRC-32 of `bytes`. Chunk sizes are 2048 bytes for an ESP-NOW child and
+4096 on a direct MQTT link; the topic must stay within 63 bytes for ESP-NOW.
 
 ## Resource topics
 

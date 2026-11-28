@@ -1828,6 +1828,8 @@ NM_NTP_SERVER_2                    "time.nist.gov"
 NM_NTP_SERVER_3                    "time.google.com"
 
 NM_ENABLE_OTA                       0
+NM_ENABLE_OTA_STREAM                0
+NM_OTA_TRUSTED_KEYS                 (empty)
 NM_ENABLE_HTTP                      0
 NM_ENABLE_WEBSOCKET                 0
 NM_ENABLE_LVGL                      0

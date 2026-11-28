@@ -7,9 +7,11 @@ order: 60
 
 # Firmware over the air (OTA)
 
-**Status:** design, 2026-11-28. Not implemented. Replaces the ArduinoOTA wrapper in
-`src/Util/OTA.cpp` as the way to update boards in the field; ArduinoOTA stays available
-for the bench only.
+**Status:** receiver side implemented in the library (OTA-L1, `NM_ENABLE_OTA_STREAM`,
+`src/Ota/`); the sender tools (`nm-ota`, the backend) are later tasks. Replaces the ArduinoOTA
+wrapper in `src/Util/OTA.cpp` as the way to update boards in the field; ArduinoOTA
+(`NM_ENABLE_OTA`) stays available for the bench only and is independent of this service.
+Where this page and the code differ, the code is right; see [Implementation](#implementation).
 
 ## Goal
 
@@ -100,6 +102,54 @@ carrier changes.
 | `size`, `sha256` | of the binary |
 | `keyId`, `sig` | Ed25519 signature over the canonical manifest without `sig` |
 
+### Canonical encoding
+
+The manifest is **binary with a fixed layout**, so there is nothing to canonicalise: the bytes
+that are signed are exactly the bytes that are sent. All integers are little-endian. The
+manifest on the wire (the `<manifest-b64>` of `OTA START`) is `body || sig`, base64 with
+`=` padding and nothing else (no line breaks; the decoder rejects non-canonical padding bits).
+
+```text
+body:
+  u8        format      1
+  u8        target      0 = app (another value parses, then START answers unsupported_target)
+  u8        flags       bit 0 = dirty; every other bit must be 0
+  u32       size        bytes of the application binary
+  u8[32]    sha256      of the application binary
+  u16 u16 u16 u32       order: major, minor, patch, commits
+  str       chip        1..16 chars
+  str       board       1..40 chars
+  str       version     1..40 chars
+  str       lib         0..40 chars
+  str       keyId       1..16 chars
+sig:
+  u8[64]    Ed25519 signature
+str = u8 length, then that many printable ASCII bytes (0x20..0x7E)
+```
+
+The signature is Ed25519 (RFC 8032, "pure" mode) over the **domain prefix**
+`"NM-OTA-MANIFEST-V1"` plus a NUL byte (19 bytes), followed by `body`. The prefix keeps a
+manifest signature from being valid for anything else the same key might sign. The
+parser is strict: an unknown format, an unknown flag bit, a bad string, a length that does
+not match, or trailing bytes make the manifest `bad_manifest`. The longest possible manifest is
+254 bytes (340 base64 characters), so `OTA START` fits `NM_MAX_MESSAGE_LEN` (512).
+
+`tests/vectors/ota_vectors.py` is the reference implementation (it contains an RFC 8032
+signer) and generates the known-answer vectors used by `tests/host`. A signing tool must
+produce byte-identical output.
+
+### Trusted keys
+
+A board carries a short list of Ed25519 public keys, compiled in through one macro:
+
+```cpp
+#define NM_OTA_TRUSTED_KEYS {"nm-2026", "<64 hex digits>"}, {"nm-2027", "<64 hex digits>"},
+```
+
+Every entry is followed by a comma; `keyId` of the manifest selects the entry. Rotating a
+key means shipping an image that trusts both, then one that drops the old one. With no keys
+the board refuses every image (`unknown_key`) and logs a warning at boot.
+
 ### Versions
 
 The version comes from `git describe --tags` of the firmware project:
@@ -137,15 +187,29 @@ Control uses NightMare commands, so it works from the serial console, `console/i
 MQTTP (`console/controlled/<id>/in|out`) with no new transport.
 
 ```text
-OTA START <sid> <sender> <manifest-b64>  → "ready <chunk> <window>" | "error <code>"
+OTA START <sid> <sender> <manifest-b64> [flags]  → "ready <chunk> <window>" | "error <code>"
 OTA COMMIT <sid> [now|at <epoch>]   → "verifying" | "scheduled <epoch>" | "error <code>"
 OTA CANCEL <sid>                    → "cancelled"
 OTA STATUS                          → the ota/state document
-OTA CONFIRM                         → accept the image on probation now
-OTA ROLLBACK                        → leave probation and boot the previous image now
+OTA CONFIRM                         → "confirmed": accept the image on probation now
+OTA ROLLBACK                        → "rolling_back": leave probation, boot the previous image
 ```
 
-The manifest must fit the command size limit; the encoded form is about 450 bytes.
+- `sid` is a decimal u32 chosen by the sender, never 0. `sender` is 1..40 characters from
+  `A-Z a-z 0-9 @ : . _ -`.
+- `flags` is optional: a comma-separated list of `downgrade` (lifts `older_version`) and
+  `dirty` (lifts `dirty_image`), or `-`. Nothing else lifts those two checks.
+- `ready <chunk> <window>`: the chunk size in bytes and the window in chunks (8). The chunk
+  is 2048 when the board is an ESP-NOW child, 4096 otherwise.
+- `START` with the session that is already open and the same manifest (a restarted sender, or
+  a paused session) answers `ready` again and carries on; any other `START` while a session is
+  open or on probation answers `error busy`.
+- `COMMIT` is valid when the state is `received`. `at <epoch>` needs a valid clock
+  (`error no_clock`); an epoch already in the past means now. `CANCEL` also removes a scheduled
+  commit. Errors are `error <code>` with the command result false.
+
+The whole command line is limited by `NM_MAX_MESSAGE_LEN` (512); a manifest takes at most 340
+characters of it.
 
 ### Data
 
@@ -157,8 +221,25 @@ The manifest must fit the command size limit; the encoded form is about 450 byte
                      magic "NO" | ver u8 | sid u32 | offset u32 | crc32 u32 | bytes
 ```
 
-Integers are little-endian. The chunk size is negotiated in `ready`: 2 KB through a
-gateway (about 10 ESP-NOW fragments), larger on a direct MQTT link.
+Integers are little-endian. `ver` is 1; `crc32` is CRC-32/ISO-HDLC (the zlib CRC) of the
+`bytes` only. A frame with another magic or version, a bad CRC, an empty body, another `sid`,
+or any chunk that is not exactly the next one is dropped silently. The chunk size is
+negotiated in `ready`: 2 KB through a gateway (about 10 ESP-NOW fragments), 4 KB on a direct
+MQTT link.
+
+Both carriers deliver binary payloads unchanged and neither needs a change: the MQTT client
+accepts messages up to 32 KB, and ESP-NOW fragments a message over up to 255 frames of 240
+bytes (about 61 KB), reassembling it in order. A chunk is `15 + chunk` bytes, plus the topic
+(ESP-NOW topics are at most 63 bytes, so the device name must stay short enough for
+`<device>/ota/data`). One lost fragment loses the whole chunk, which `need` then asks for
+again. Messages are published at the library's transport QoS (currently 0): the design does
+not rely on delivery, only on the receiver asking again.
+
+**Timing.** After `ready` the first `need` goes out on the next tick; each accepted chunk
+frees a slot and publishes the next range. A receiver that has been quiet for 4 seconds asks
+for the whole window again (also on reconnect). 2 minutes without a written chunk make the
+session `paused`; a valid chunk or the same `START` resumes it; 10 minutes of pause drop it
+(`stalled`).
 
 **Flow control is the receiver's.** After `ready` it requests as many chunks as the window
 allows. A chunk is written only when it is the next one in order and its CRC is correct;
@@ -177,12 +258,23 @@ acknowledgement, so the sender never blocks.
   "received": 524288,
   "size": 1445392,
   "version": "1.2.0+14.gabc1234",
+  "sender": "nm-ota@vitor-pc",
+  "chunk": 2048,
+  "window": 8,
   "error": null,
   "boot": { "running": "1.1.0+3.g9f00aa1", "previous": "1.0.5", "pending": null, "lastResult": "confirmed" }
 }
 ```
 
-A sender that restarts reads it and carries on.
+A sender that restarts reads it and carries on. `state` is one of `idle`, `receiving`,
+`paused`, `received`, `verifying`, `rebooting`, `probation`, `confirmed`, `rolled_back`. `sid`,
+`received`, `size`, `version` and `sender` are `null` when there is no session; after a failed
+session they stay, with `error` set. `chunk` and `window` appear while receiving or paused;
+`commitAt` appears while a scheduled commit waits. `boot.lastResult` is `none`, `confirmed` or
+`rolled_back`, and after a rollback `boot.reason` says why (`crash_loop`, `no_link`,
+`self_test_failed`, `manual`, `boot_failed`). The state is published retained on every
+transition, every 2 seconds at most while data flows, and again whenever the transport
+connects. `confirmed` and `rolled_back` are resting states: the board accepts a new `START`.
 
 ### Serial transport
 
@@ -211,7 +303,9 @@ the fast way to flash over USB.
 
 `available` is true when the partition table has two application slots and the OTA service
 is built in. A board with a single `factory` slot (Holmes today) reports `false` and
-answers `OTA START` with `unavailable`.
+answers `OTA START` with `unavailable`. `slotSize` is the size of the inactive slot, `running`
+the label of the running one, `board` falls back to `unknown` when the hardware profile has no
+host model. A build without `NM_ENABLE_OTA_STREAM` reports only `{"available": false}`.
 
 ## Receiver state machine
 
@@ -228,9 +322,16 @@ idle ──START ok──► receiving ──all bytes──► received ──C
 
 - **Transfer and activation are separate.** `received` waits for `COMMIT`, which can be
   immediate or scheduled. Until then the board runs its current image normally.
-- **Verifying:** SHA-256 of the written image, the manifest signature, and the image
-  header's chip ID. Only then is the new slot set to boot.
+- **Verifying:** the write is closed (ESP-IDF validates the image structure), then SHA-256 of
+  what is really in flash, the image header's magic and chip ID, and the manifest signature
+  once more. Only then is the boot record written and the new slot set to boot. The work is
+  done a slice per tick, so the loop is not blocked.
 - **Busy:** `OTA START` is refused while a session is open or the board is on probation.
+- `START` also checks, in this order: `unavailable`, arguments, the manifest (`bad_manifest`,
+  `unsupported_target`), the key and signature (`unknown_key`, `bad_signature`), `wrong_chip`,
+  `wrong_board`, `too_big`, `older_version`, `dirty_image`. A failed `START` changes nothing.
+  `older_version` compares `order` with the running `NM_FIRMWARE_VERSION`; a running version
+  that does not start with `major.minor.patch` is treated as oldest.
 
 ### Probation
 
@@ -238,12 +339,26 @@ The image arrived over a working link, so the new image must bring that link bac
 it. Both times are fixed in the library:
 
 1. **Reconnect within 5 minutes** over the same path the image arrived on: MQTT for a
-   Wi-Fi board, an authenticated gateway session for an ESP-NOW child.
-2. **Stay up for 30 minutes** with that link, without a crash, a watchdog reset or an
-   application self-test failure (a hook lets the application veto).
-3. Only a crash, panic or watchdog reset counts as a failed boot; three of them roll back.
-   A power-on reset restarts the 30 minutes and does not count.
+   Wi-Fi board, an authenticated gateway session for an ESP-NOW child. The path is the
+   active connection when `START` was accepted and is kept in the boot record.
+2. **Stay up for 30 minutes** with that link (the 30 minutes start when it first comes up,
+   and a drop longer than 5 minutes rolls back), without a crash, a watchdog reset or an
+   application self-test failure: `NightMare::Ota::OnSelfTest(bool (*)())` lets the
+   application veto, once, when the time is up.
+3. Only a crash, panic or watchdog reset (`ESP_RST_PANIC`, `ESP_RST_INT_WDT`,
+   `ESP_RST_TASK_WDT`, `ESP_RST_WDT`) counts as a failed boot; three of them roll back.
+   A power-on reset does not count; every boot restarts both timers, because they run in RAM.
+   Brownout, software restart and the reset of the update itself neither count nor roll back.
 4. `OTA CONFIRM` ends probation early; `OTA ROLLBACK` rolls back now.
+
+The boot record lives in NVS (namespace `nm_ota`, key `boot`): the running version, the
+previous version, the pending version and its slot, the slot to roll back to, the path, the
+crash counter and the last result. Crashes are counted when `NightMare::Ota::begin()` runs
+(from `startNightMareESP()`), so an image that crashes before that point is not counted;
+an application that can do that calls `begin()` first thing in `setup()`. If the
+bootloader starts the old slot although an update was pending, the next boot reports
+`rolled_back` with reason `boot_failed`. If the previous slot cannot be activated, the
+rollback is abandoned and the board stays on probation until `OTA CONFIRM`.
 
 Rollback is done by the library (boot counter and `esp_ota_set_boot_partition`), so it
 works with the Arduino bootloader, which is built without bootloader rollback. If the
@@ -255,6 +370,11 @@ One enum, reported in command replies and `ota/state`: `busy`, `unavailable`,
 `unsupported_target`, `wrong_chip`, `wrong_board`, `older_version`, `dirty_image`,
 `too_big`, `bad_manifest`, `bad_signature`, `unknown_key`, `session_mismatch`,
 `hash_mismatch`, `flash_error`, `stalled`, `cancelled`, `self_test_failed`.
+
+Three codes are added for commands that cannot be applied: `not_ready` (the command does not
+fit the state, for example `COMMIT` before the image is complete, or `CONFIRM` outside
+probation), `bad_args` (malformed `sid`, `sender` or flags) and `no_clock` (`COMMIT at` without
+a valid clock). `self_test_failed` is reported as the rollback `reason`.
 
 `older_version` and `dirty_image` are lifted only by sender flags in `OTA START`; the image
 must still carry a valid signature.
@@ -276,10 +396,51 @@ decide who can talk to a board; the signature decides what it will run.
   The gateway reports `ota_busy` in its state as a scheduling hint.
 - A relay (R1) needs nothing extra: it forwards the same topics.
 
+## Implementation
+
+`NM_ENABLE_OTA_STREAM=1` (default 0) turns the service on; it needs `NM_ENABLE_NETWORK`,
+`NM_ENABLE_CONSOLE` and `NM_ENABLE_SETTINGS`, builds on the Arduino and ESP-IDF frameworks, and
+uses `esp_ota_*` and `esp_partition_*` only. The partition table needs two application slots.
+
+```text
+src/Ota/OtaCodec        CRC-32, base64, the ota/data frame
+src/Ota/OtaSha256       SHA-256 (same code on device and host)
+src/Ota/OtaManifest     canonical encoding, strict parser, trusted keys, versions
+src/Ota/OtaWindow       receiver-driven window and need ranges
+src/Ota/OtaProbation    boot record, boot decision, probation timers
+src/Ota/OtaEngine       the state machine, against an abstract Platform
+src/Ota/OtaService      the ESP side: Platform on esp_ota/NVS/topics, OTA command, /info
+src/Ota/vendor          Monocypher 4.0.2 (Ed25519), BSD-2-Clause OR CC0-1.0
+```
+
+**Ed25519.** ESP-IDF's mbedTLS has no Ed25519 (it only defines the curve family constants), so
+verification uses Monocypher's `crypto_ed25519_check`: one small audited C file pair, dual
+BSD-2-Clause / CC0, constant-time, no allocation. Its only change is a guard that compiles it
+away unless `NM_ENABLE_OTA_STREAM` is on. Verification runs on a short-lived 6 KB task so it
+does not depend on the stack of the network task that delivered the command.
+
+**Threads.** The engine is guarded by one recursive mutex. Documents it wants to publish are
+queued and sent after the lock is released.
+
+**Topics** are subscribed and routed like `console/in`: `<device>/ota/data` is subscribed on
+every connect of the transport and delivered to the service by the message router, so an
+ESP-NOW child receives it through its gateway exactly like any other topic.
+
+**Tests.** `python tests/host/run.py` builds and runs `tests/host/ota_host_test.cpp` on the
+PC (any C++17 compiler; `pip install ziglang` is enough on Windows) against a fake flash,
+clock and network: frame codec, base64, SHA-256 and Ed25519 known answers, manifest parsing,
+the window, every `START` error, the transfer, stall/pause/resume, scheduled commit, each verify
+failure, and probation with fake clocks and reset reasons. `tests/vectors/ota_vectors.py`
+generates `tests/host/OtaVectors.h` (`--check` verifies it). Build checks:
+`tests/pio_smoke_default` env `ota_stream` (Arduino) and `tests/pio_smoke_idf` env `idf_ota`.
+
+**Not covered by anything automated** (needs a board): the `esp_ota_*` calls, NVS, the real
+bootloader fallback, ESP-NOW delivery of a 2 KB chunk, and the timing of verification on an ESP32.
+
 ## Rollout
 
-1. **OTA-L1:** the library service (commands, window, verify, board check, probation and
-   rollback, `/info` capability), host tests and known-answer vectors.
+1. **OTA-L1 (done):** the library service (commands, window, verify, board check, probation
+   and rollback, `/info` capability), host tests and known-answer vectors.
 2. **OTA-T1:** `nm-ota` over MQTT: `keygen`, `pack` (version stamp, manifest, signature),
    `login` profiles, `list`, `info`, `flash` (`--stage`, `--at`, `--allow-downgrade`,
    `--allow-dirty`), `commit`, `cancel`, `confirm`, `rollback`, `status`, `watch`, and a
