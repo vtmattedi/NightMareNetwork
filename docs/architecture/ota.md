@@ -49,6 +49,38 @@ synchronization.
 | Receiver | the board being updated | the authoritative session state |
 | Forwarder | a gateway, later a relay | nothing; it forwards topics as usual |
 
+### Senders
+
+- **`nm-ota`** is the primary sender and needs no backend, much like `esptool`: it packs
+  and signs on the developer's PC and sends to a board by address or label.
+- **The backend** is optional, a helper for a fleet: it stores signed images, shows every
+  board's version, and runs staged or scheduled rollouts. It sends exactly what `nm-ota`
+  sends and never signs.
+- `OTA START` carries a short `sender` label (`nm-ota@vitor-pc`, `backend:rollout-12`)
+  that `ota/state` reports, so a second sender is told `busy` and who holds the session.
+
+### Transports
+
+The method (commands, `need`/`data`, state) is the same on every transport; only the
+carrier changes.
+
+| Transport | Reaches | Carrier |
+|---|---|---|
+| MQTT | any board in the namespace, directly or behind a gateway | the topics below |
+| Serial | the board on the USB port | the serial console, see [Serial transport](#serial-transport) |
+
+### How `nm-ota` joins
+
+- **MQTT:** `nm-ota` is a namespace member that is not a device (no address, no
+  `/status`), like an HMI. It uses its own broker login per PC and namespace, issued on the
+  super admin Broker page as a `tool` client with role `nm-<ns>` (for example
+  `nm-home-tool-vitorpc`), so it reaches `nm/<ns>/#` only and can be disabled alone. It needs
+  the broker URL and the NM Root CA, and uses a fresh client ID per run. `nm-ota login --ns
+  <ns>` stores the profile; the password goes to the OS keyring (Windows Credential
+  Manager), never to a plain file.
+- **Serial:** no credentials; physical access to the port is the authorization.
+- In both cases the image signature still decides what the board runs.
+
 - **Image:** the application binary plus a manifest, identified by its SHA-256.
 - **Session:** one transfer to one board, identified by a 32-bit `sid` the sender chooses.
   A board has at most one session.
@@ -105,7 +137,7 @@ Control uses NightMare commands, so it works from the serial console, `console/i
 MQTTP (`console/controlled/<id>/in|out`) with no new transport.
 
 ```text
-OTA START <sid> <manifest-b64>      → "ready <chunk> <window>" | "error <code>"
+OTA START <sid> <sender> <manifest-b64>  → "ready <chunk> <window>" | "error <code>"
 OTA COMMIT <sid> [now|at <epoch>]   → "verifying" | "scheduled <epoch>" | "error <code>"
 OTA CANCEL <sid>                    → "cancelled"
 OTA STATUS                          → the ota/state document
@@ -151,6 +183,23 @@ acknowledgement, so the sender never blocks.
 ```
 
 A sender that restarts reads it and carries on.
+
+### Serial transport
+
+The same commands are typed on the serial console. Because the console is line-based
+text and shares the port with logs, the data plane becomes two line forms:
+
+```text
+host → board   OTA DATA <sid> <offset> <crc32-hex> <base64 bytes>
+board → host   @ota need {"sid": 305419896, "ranges": [[0, 512], [512, 512]]}
+board → host   @ota state {...}
+```
+
+Lines starting with `@ota ` are machine lines that `nm-ota` picks out of the log stream.
+The chunk size offered in `ready` is small on serial (512 bytes, about 700 characters a
+line) so a line fits the console buffer. At 115200 baud a 1.4 MB image takes about
+3 minutes; this path is for bench work and boards without a network, and `esptool` remains
+the fast way to flash over USB.
 
 ### Capability
 
@@ -231,14 +280,17 @@ decide who can talk to a board; the signature decides what it will run.
 
 1. **OTA-L1:** the library service (commands, window, verify, board check, probation and
    rollback, `/info` capability), host tests and known-answer vectors.
-2. **OTA-T1:** `tools/nm-ota.py`: version stamping, packaging, signing, the MQTT sender, and
-   a PlatformIO upload hook (`pio run -t upload` by device address).
-3. **OTA-F1:** enable on Sherlock, Watson and Dashboard; bench in namespace `turing`: a
+2. **OTA-T1:** `nm-ota` over MQTT: `keygen`, `pack` (version stamp, manifest, signature),
+   `login` profiles, `list`, `info`, `flash` (`--stage`, `--at`, `--allow-downgrade`,
+   `--allow-dirty`), `commit`, `cancel`, `confirm`, `rollback`, `status`, `watch`, and a
+   PlatformIO upload hook (`pio run -t upload --upload-port <address>`).
+3. **OTA-T2:** the serial transport, in the library and in `nm-ota` (`--serial COM22`).
+4. **OTA-F1:** enable on Sherlock, Watson and Dashboard; bench in namespace `turing`: a
    Wi-Fi board, an ESP-NOW child behind Holmes, a bad image that must roll back, a
    wrong-board image that must be refused, cancel and disconnect mid-transfer.
-4. **OTA-F2:** re-partition Holmes (single `factory` slot) and Mycroft (`Huge_App`) over
+5. **OTA-F2:** re-partition Holmes (single `factory` slot) and Mycroft (`Huge_App`) over
    USB, keeping NVS where it is.
-5. **OTA-B1/B2:** the backend as a sender (image store, rollouts, progress), then the web
+6. **OTA-B1/B2:** the backend as a sender (image store, rollouts, progress), then the web
    pages.
 
 ## Decided
