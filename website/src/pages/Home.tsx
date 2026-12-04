@@ -85,11 +85,15 @@ const BUILT_WITH: { name: string; what: string; how: string; href?: string; foot
     footnote: "* Device to gateway over ESP-NOW; 5–8 ms in our testing. Radio conditions vary.",
   },
   {
-    name: "MwNightmareSystem",
-    what: "Home dashboard and history service.",
-    how: "A backend that reads manifests, sends writes and Actions, and stores sensor history: a consumer of the protocol, not a part of it.",
+    name: "NightMare Platform",
+    what: "Web app for a NightMare network: live state, control, history and the network map.",
+    how: "Reads each device's manifest and state from the broker, sends writes, Actions and console commands, and keeps history in TimescaleDB: a consumer of the protocol, not a part of it.",
   },
 ];
+
+// Screenshots of the public demo at DEMO_URL (simulated devices, no real data).
+// Retake them from the demo when the app changes; files live in public/platform.
+const DEMO_URL = "https://iot.mattediworks.com/login";
 
 /** The latest library and documentation changes, without merges and site-only work. */
 const recentChanges = siteInfo.changes
@@ -286,6 +290,83 @@ export function Home() {
               </li>
             ))}
           </ul>
+        </section>
+
+        {/* 5b. The web app on top of the protocol, shown with the public demo. */}
+        <section className="wrap platform" aria-labelledby="platform-title">
+          <div className="section-intro" data-reveal>
+            <p className="eyebrow">NightMare Platform</p>
+            <h2 id="platform-title">See the whole network from a browser</h2>
+            <p>
+              A web app that speaks the same MQTT protocol as the devices: live state and controls, sensor
+              history, how every device reaches the broker, rooms, members and push notifications. Behaviour,
+              automation and schedules stay on the devices; the app watches and sends commands.
+            </p>
+          </div>
+          <div className="platform-grid" data-reveal>
+            <figure className="shot shot-main">
+              <a href="/platform/home.webp">
+                <img
+                  src="/platform/home.webp"
+                  width={1440}
+                  height={900}
+                  loading="lazy"
+                  decoding="async"
+                  alt="The member home of the demo: outside, energy, security, comfort and garden cards, three scenes, and the bedroom's air conditioner and lamp controls."
+                />
+              </a>
+              <figcaption>A member's home: overview cards, scenes and controls by room</figcaption>
+            </figure>
+            <figure className="shot shot-phone">
+              <a href="/platform/phone-home.webp">
+                <img
+                  src="/platform/phone-home.webp"
+                  width={780}
+                  height={1688}
+                  loading="lazy"
+                  decoding="async"
+                  alt="The same home on a phone, with a bottom navigation bar."
+                />
+              </a>
+              <figcaption>The same home on a phone</figcaption>
+            </figure>
+            <figure className="shot">
+              <a href="/platform/network.webp">
+                <img
+                  src="/platform/network.webp"
+                  width={1440}
+                  height={900}
+                  loading="lazy"
+                  decoding="async"
+                  alt="The administrator's network map: the broker in the middle, two gateways with their ESP-NOW clients, and devices connected to MQTT directly."
+                />
+              </a>
+              <figcaption>Network map: gateways, ESP-NOW links and MQTT-direct devices</figcaption>
+            </figure>
+            <figure className="shot">
+              <a href="/platform/history.webp">
+                <img
+                  src="/platform/history.webp"
+                  width={1440}
+                  height={570}
+                  loading="lazy"
+                  decoding="async"
+                  alt="History charts for the last 24 hours: two temperatures on one chart, home usage and solar power on another."
+                />
+              </a>
+              <figcaption>History: values with the same unit share a chart</figcaption>
+            </figure>
+          </div>
+          <div className="platform-foot" data-reveal>
+            <p>
+              The demo is a simulated home of 23 devices in eight rooms behind two gateways. Sign in as a member, or
+              as the project's administrator to see devices, the network map and who sees what. No password; the
+              devices are simulated and never touch a broker.
+            </p>
+            <a className="btn btn-primary" href={DEMO_URL}>
+              Try the demo
+            </a>
+          </div>
         </section>
 
         {/* 6. The differentiator. */}
