@@ -479,7 +479,7 @@ namespace NightMare::EspNowClient
                     if (entry.tries >= ControlMaxTries)
                     {
                         LOG_WARNING(TagTx, "%s #%u never acknowledged after %u tries",
-                                    frameTypeName(entry.type), entry.id, entry.tries);
+                                    frameTypeName(static_cast<uint8_t>(entry.type)), entry.id, entry.tries);
                         pendingControl.erase(pendingControl.begin() + i);
                         continue;
                     }
@@ -495,7 +495,7 @@ namespace NightMare::EspNowClient
                 return;
             for (const PendingControl &entry : due)
             {
-                LOG_DEBUG(TagTx, "%s #%u repeated (try %u)", frameTypeName(entry.type), entry.id, entry.tries);
+                LOG_DEBUG(TagTx, "%s #%u repeated (try %u)", frameTypeName(static_cast<uint8_t>(entry.type)), entry.id, entry.tries);
                 sendTo(mac, entry.type, entry.id, session, entry.data.data(), entry.data.size());
             }
         }

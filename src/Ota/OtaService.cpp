@@ -361,6 +361,9 @@ void begin()
         LOG_WARNING("OTA", "No trusted keys (NM_OTA_TRUSTED_KEYS): every image will be refused");
     engine = new Engine(platform, keys);
     engine->boot(classifyReset());
+#if NM_ENABLE_OTA_ARDUINO
+    LOG_WARNING("OTA", "ArduinoOTA is also on: it writes an image without the signature check, so it bypasses the trust rules above. Bench and recovery only.");
+#endif
     LOG("OTA", "%s, running %s from %s", platform.available() ? "two slots" : "no second slot",
         NM_FIRMWARE_VERSION, platform.runningLabel());
     flush();

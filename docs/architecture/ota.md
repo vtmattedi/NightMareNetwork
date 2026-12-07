@@ -419,7 +419,7 @@ names reserved for these paths. Rules for every path:
 - **Nothing runs by default.** A listener opens on a command or a user action and closes on its
   own after an idle time, the way DashLink update mode does.
 - **Unsigned paths are marked.** ArduinoOTA writes an image with no signature check. Building it
-  together with `NM_ENABLE_OTA_STREAM` produces a compiler warning, since it bypasses the trust
+  together with `NM_ENABLE_OTA_STREAM` logs a warning at boot, since it bypasses the trust
   rules; keep it for the bench.
 - **Footprint.** The receiver is the only part with real size and it is optional. A board with
   one application slot (an ESP-NOW child on a factory-only table) keeps all of them off.

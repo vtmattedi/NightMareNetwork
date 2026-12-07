@@ -358,9 +358,6 @@
 #if NM_ENABLE_OTA_ARDUINO && !NM_ENABLE_SETTINGS
 #error "NM_ENABLE_OTA_ARDUINO requires NM_ENABLE_SETTINGS"
 #endif
-#if NM_ENABLE_OTA_ARDUINO && NM_ENABLE_OTA_STREAM
-#warning "NM_ENABLE_OTA_ARDUINO and NM_ENABLE_OTA_STREAM are both on: ArduinoOTA writes an image without the signature check, so it bypasses the stream OTA's trust rules. Keep it for the bench only."
-#endif
 #if NM_ENABLE_OTA_STREAM && !NM_ENABLE_NETWORK
 #error "NM_ENABLE_OTA_STREAM requires NM_ENABLE_NETWORK: the image travels over the transport"
 #endif
