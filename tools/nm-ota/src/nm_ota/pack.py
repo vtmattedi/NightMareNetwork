@@ -75,9 +75,11 @@ def pack(firmware, project_dir=None, env=None, chip=None, board=None, key_id=Non
 
     board = board or project_setting(project, BOARD_KEY, env)
     if not board:
-        raise NmOtaError("no board: pass --board, or set `%s = <assembly model>` in %s (see docs: the "
-                         "hardware profile's host model, as /info ota.board reports)" % (
-                             BOARD_KEY, project / "platformio.ini"))
+        # A board with no hardware profile (a fresh NightMare base) reports its model as "unknown", and
+        # that is what such a board accepts. A project that has a profile says so once, next to it.
+        board = "unknown"
+        log("warning: no hardware model: pass --board or set `%s = <assembly model>` in %s; packing for "
+            "boards that report \"unknown\" (no hardware profile)" % (BOARD_KEY, project / "platformio.ini"))
 
     if version:
         ver, order, dirty = gitver.parse_version(version)

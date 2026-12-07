@@ -166,6 +166,14 @@ board's to verify.
 custom_nm_board = ESP32 DevKitC     ; [env:<name>] first, then [env], then the only env that sets it
 ```
 
+What an image targets is the pair (`chip`, hardware model): two facts that belong to NightMare, not to
+PlatformIO or to the project, whose names can change. A board with no hardware profile (a fresh NightMare
+base board) reports its model as `unknown`, and `nm-ota pack` without `--board` or `custom_nm_board` packs
+for exactly that, with a warning. A device that is repurposed gets a new profile and so a new model; images
+are matched against what the device reports now (`/info` `ota.chip`, `ota.board`), never against a stored
+project name. Backends compare both before sending and treat a mismatch as a refusal; the board's own check
+below stays the final word.
+
 `chip` is read from the image header (`--chip` only overrides, with a warning when it disagrees).
 `lib` is the `git describe` of the NightMareNetwork the project builds with: found in
 `include/nightmarenetwork` (submodule), `lib/nightmarenetwork`, or `.pio/libdeps/*/NightMareNetwork*`

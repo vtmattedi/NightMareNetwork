@@ -48,8 +48,9 @@ def test_board_option_and_missing_board(project, signing):
     m, *_ = packer.pack(fw, board="Other Board")
     assert m.board == "Other Board"
     (d / "platformio.ini").write_text("[env:esp32dev]\nboard = esp32dev\n")
-    with pytest.raises(NmOtaError, match="custom_nm_board"):
-        packer.pack(fw)
+    lines = []
+    m, *_ = packer.pack(fw, log=lines.append)
+    assert m.board == "unknown" and any("custom_nm_board" in l for l in lines)
 
 
 def test_common_env_section_and_interpolation(project, signing):
