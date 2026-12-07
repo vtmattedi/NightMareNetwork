@@ -533,11 +533,10 @@ static void handleSessionFrame(Device *device, const Frame &frame)
     case FrameType::UNSUBSCRIBE:
     {
         const std::string filter(reinterpret_cast<const char *>(frame.data), frame.header.length);
-        const bool ok = device->unsubscribeFrom(filter);
-        if (ok)
-            reply(device, FrameType::ACK, frame.header.messageId);
-        else
-            sendError(device->linkMac(), device->cid(), frame.header.messageId, ErrorCode::REJECTED);
+        // Removing a filter that is not there is success: the client repeats an UNSUBSCRIBE whose ACK
+        // was lost, and the repeat must not look like a refusal.
+        device->unsubscribeFrom(filter);
+        reply(device, FrameType::ACK, frame.header.messageId);
         break;
     }
 

@@ -337,6 +337,16 @@ CONNECTED and starts a full authenticated handshake immediately. A legacy
 gateway without a beacon generation, or a missed beacon, still recovers via
 `missedBeforeLost` unanswered PINGs as the fallback.
 
+## Control frames are acknowledged
+
+SUBSCRIBE, UNSUBSCRIBE and LAST_WILL are answered by the gateway with `ACK` (echoing the `messageId`), or
+with `ERROR REJECTED` when it refuses. The client keeps each one until it is answered and repeats it every
+400 ms, up to four sends in all, then logs a warning and gives up; the heartbeat decides whether the
+session itself is still alive. A repeat is harmless: subscribing twice, setting the same will twice and
+removing a filter that is not there (an UNSUBSCRIBE repeated after a lost ACK) all answer `ACK`. A refusal
+is not repeated. The pending frames are dropped when the session ends, since the next session subscribes
+again. Data `MESSAGE` frames are not acknowledged and not repeated; state is retained and resynced.
+
 ## Reconnect restoration
 
 `EspNowClient` keeps no subscriptions. A SUBSCRIBE or UNSUBSCRIBE call sends

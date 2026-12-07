@@ -71,6 +71,7 @@ namespace NightMare::EspNowClient
         SemaphoreHandle_t willMutex = nullptr;
         SemaphoreHandle_t sendMutex = nullptr;
         SemaphoreHandle_t sendDone = nullptr;
+        SemaphoreHandle_t pendingMutex = nullptr; // guards pendingControl
         TaskHandle_t task = nullptr;
         volatile bool running = false;
         volatile bool taskExited = true;
@@ -283,7 +284,8 @@ namespace NightMare::EspNowClient
         bool ensureMutexes()
         {
             portENTER_CRITICAL(&lock);
-            const bool needed = willMutex == nullptr || sendMutex == nullptr || sendDone == nullptr;
+            const bool needed = willMutex == nullptr || sendMutex == nullptr || sendDone == nullptr ||
+                                pendingMutex == nullptr;
             portEXIT_CRITICAL(&lock);
             if (!needed)
                 return true;
@@ -292,9 +294,11 @@ namespace NightMare::EspNowClient
                 willMutex = xSemaphoreCreateMutex();
             if (sendMutex == nullptr)
                 sendMutex = xSemaphoreCreateMutex();
+            if (pendingMutex == nullptr)
+                pendingMutex = xSemaphoreCreateMutex();
             if (sendDone == nullptr)
                 sendDone = xSemaphoreCreateBinary();
-            return willMutex != nullptr && sendMutex != nullptr && sendDone != nullptr;
+            return willMutex != nullptr && sendMutex != nullptr && sendDone != nullptr && pendingMutex != nullptr;
         }
 
         void setState(State next)
@@ -387,13 +391,125 @@ namespace NightMare::EspNowClient
         }
 
         // Session traffic to the gateway: needs a session, carries its cid.
+        // Control frames the gateway answers with an ACK (or ERROR REJECTED). A lost one would leave the
+        // device silently under-subscribed or without its last will, so the client keeps each until it
+        // is answered and repeats it. Data MESSAGEs stay best effort: state is retained and resynced.
+        struct PendingControl
+        {
+            FrameType type;
+            uint16_t id;
+            uint8_t tries;
+            uint64_t dueUs;
+            std::vector<uint8_t> data;
+        };
+        static constexpr uint32_t ControlRetryMs = 400;
+        static constexpr uint8_t ControlMaxTries = 4; // the first send and three repeats
+        static constexpr size_t ControlMaxPending = 16;
+        std::vector<PendingControl> pendingControl;
+
+        static bool isAckedControl(FrameType type)
+        {
+            return type == FrameType::SUBSCRIBE || type == FrameType::UNSUBSCRIBE || type == FrameType::LAST_WILL;
+        }
+
+        void rememberControl(FrameType type, uint16_t id, const uint8_t *data, size_t length)
+        {
+            if (pendingMutex == nullptr)
+                return;
+            Guard guard(pendingMutex);
+            if (pendingControl.size() >= ControlMaxPending)
+            {
+                LOG_WARNING(TagTx, "control frame backlog full, dropping the oldest (#%u)", pendingControl.front().id);
+                pendingControl.erase(pendingControl.begin());
+            }
+            PendingControl entry{type, id, 1, nowUs() + static_cast<uint64_t>(ControlRetryMs) * 1000,
+                                 std::vector<uint8_t>(data, data + length)};
+            pendingControl.push_back(std::move(entry));
+        }
+
+        // An ACK (or a refusal, which will not change on a repeat) answers the frame with that id.
+        void forgetControl(uint16_t id)
+        {
+            if (pendingMutex == nullptr)
+                return;
+            Guard guard(pendingMutex);
+            for (size_t i = 0; i < pendingControl.size(); ++i)
+            {
+                if (pendingControl[i].id == id)
+                {
+                    pendingControl.erase(pendingControl.begin() + i);
+                    return;
+                }
+            }
+        }
+
+        void clearControl()
+        {
+            if (pendingMutex == nullptr)
+                return;
+            Guard guard(pendingMutex);
+            pendingControl.clear();
+        }
+
+        bool hasPendingControl()
+        {
+            if (pendingMutex == nullptr)
+                return false;
+            Guard guard(pendingMutex);
+            return !pendingControl.empty();
+        }
+
+        // Repeats what is overdue. Called by the client task.
+        void retryControl()
+        {
+            if (pendingMutex == nullptr || state() != State::CONNECTED)
+                return;
+            std::vector<PendingControl> due;
+            {
+                Guard guard(pendingMutex);
+                const uint64_t now = nowUs();
+                for (size_t i = 0; i < pendingControl.size();)
+                {
+                    PendingControl &entry = pendingControl[i];
+                    if (now < entry.dueUs)
+                    {
+                        ++i;
+                        continue;
+                    }
+                    if (entry.tries >= ControlMaxTries)
+                    {
+                        LOG_WARNING(TagTx, "%s #%u never acknowledged after %u tries",
+                                    frameTypeName(entry.type), entry.id, entry.tries);
+                        pendingControl.erase(pendingControl.begin() + i);
+                        continue;
+                    }
+                    ++entry.tries;
+                    entry.dueUs = now + static_cast<uint64_t>(ControlRetryMs) * 1000;
+                    due.push_back(entry);
+                    ++i;
+                }
+            }
+            uint8_t mac[6];
+            const uint16_t session = currentCid();
+            if (session == 0 || !gatewayAddress(mac))
+                return;
+            for (const PendingControl &entry : due)
+            {
+                LOG_DEBUG(TagTx, "%s #%u repeated (try %u)", frameTypeName(entry.type), entry.id, entry.tries);
+                sendTo(mac, entry.type, entry.id, session, entry.data.data(), entry.data.size());
+            }
+        }
+
         bool sendSession(FrameType type, const uint8_t *data, size_t length)
         {
             uint8_t mac[6];
             const uint16_t session = currentCid();
             if (session == 0 || !gatewayAddress(mac))
                 return false;
-            return sendTo(mac, type, newMessageId(), session, data, length);
+            const uint16_t id = newMessageId();
+            if (isAckedControl(type))
+                rememberControl(type, id, data, length);
+            return sendTo(mac, type, id, session, data, length);
         }
 
         // [retained:1][reserved:1][topicLength:6][topic][payload]
@@ -540,6 +656,7 @@ namespace NightMare::EspNowClient
             cid = 0;
             portEXIT_CRITICAL(&lock);
             reassembly.active = false;
+            clearControl(); // the next session subscribes again from scratch
             Auth::wipe(&hs.clientNonce, sizeof(hs.clientNonce));
             Auth::wipe(&hs.gatewayNonce, sizeof(hs.gatewayNonce));
             uint8_t mac[6];
@@ -825,6 +942,7 @@ namespace NightMare::EspNowClient
                 startHandshake();
                 return;
             case ErrorCode::REJECTED:
+                forgetControl(frame.header.messageId); // a refusal does not change on a repeat
                 LOG_WARNING(TagLink, "gateway refused request #%u (subscription table full?)",
                             frame.header.messageId);
                 return;
@@ -880,6 +998,10 @@ namespace NightMare::EspNowClient
             case FrameType::PONG:
                 if (fromGateway)
                     onPong(rx.frame);
+                return;
+            case FrameType::ACK:
+                if (fromGateway)
+                    forgetControl(rx.frame.header.messageId);
                 return;
             case FrameType::ERROR:
                 if (fromGateway)
@@ -1043,7 +1165,9 @@ namespace NightMare::EspNowClient
                 return;
             }
             case FrameType::ACK:
-                return;
+                if (!fromGateway || state() != State::CONNECTED)
+                    return;
+                break; // queued: the client task clears the pending control frame
             case FrameType::BEACON:
                 // While connected, only the exact selected gateway can make a
                 // beacon relevant. The client task compares its boot generation.
@@ -1075,9 +1199,12 @@ namespace NightMare::EspNowClient
             while (running)
             {
                 const uint64_t now = nowUs();
-                const uint32_t waitMs = hs.deadlineUs > now
+                uint32_t waitMs = hs.deadlineUs > now
                                             ? static_cast<uint32_t>((hs.deadlineUs - now + 999) / 1000)
                                             : 0;
+                // Unanswered control frames are checked on a short poll, not at the heartbeat's pace.
+                if (waitMs > 100 && hasPendingControl())
+                    waitMs = 100;
                 if (waitMs > 0)
                     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(waitMs));
                 if (!running)
@@ -1087,6 +1214,7 @@ namespace NightMare::EspNowClient
                 while (xQueueReceive(controlQueue, &rx, 0) == pdTRUE)
                     handleControl(rx);
                 runTimers();
+                retryControl();
 
                 const bool searching = state() == State::SEARCHING;
                 const uint8_t mode = !searching ? 0 : hoppingNow() ? 1 : 2;
