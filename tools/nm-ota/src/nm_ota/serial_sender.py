@@ -28,7 +28,7 @@ class _Shim:
 
 def read_state(link):
     """The board's OTA state document, from `OTA STATUS`."""
-    text = link.command("OTA STATUS")
+    text = link.command("OTA STATUS", expect=("{",))
     try:
         doc = json.loads(text)
     except ValueError:
@@ -87,14 +87,14 @@ def flash(link, wire, binary, *, sender_label, allow_downgrade=False, allow_dirt
 
     def do_start():
         try:
-            return link.command(start_line, timeout=10.0)
+            return link.command(start_line, timeout=10.0, expect=("ready",))
         except NmOtaError as e:
             if e.code == "busy":
                 holder = read_state(link)
                 raise NmOtaError("%s (held by %s, state %s)" % (
                     e, holder.get("sender") or "someone", holder.get("state")), code="busy")
             if e.code is None and "no reply" in str(e):
-                return link.command(start_line, timeout=10.0)    # START is idempotent
+                return link.command(start_line, timeout=10.0, expect=("ready",))    # START is idempotent
             raise
 
     link.events_drain()

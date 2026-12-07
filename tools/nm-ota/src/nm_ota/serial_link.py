@@ -171,8 +171,12 @@ class SerialLink:
     def send_chunk(self, sid, offset, data):
         self.write_line(data_line(sid, offset, data))
 
-    def command(self, line, timeout=10.0):
-        """Send a console command and return the reply line. `error <code>` replies raise."""
+    def command(self, line, timeout=10.0, expect=None):
+        """Send a console command and return the reply line. `error <code>` replies raise.
+
+        `expect` is a tuple of prefixes the real reply starts with (`("{",)` for a JSON document). A
+        line that starts with none of them is not the reply: a log line the console reply tore in two
+        ("ture: 43.8 C") lands in the same stream, so it is skipped."""
         with self._cmd_lock:
             end = time.monotonic() + timeout
             while True:                      # a reply to something earlier, or an `error` to a chunk
@@ -192,6 +196,8 @@ class SerialLink:
                 except queue.Empty:
                     if self.error:
                         raise NmOtaError("serial port %s lost: %s" % (self.name, self.error))
+                    continue
+                if expect and not text.startswith(tuple(expect) + ("error ", "Parse error", "Usage:"))                         and "unrecognized" not in text:
                     continue
                 return self._interpret(text)
 
