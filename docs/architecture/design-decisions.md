@@ -463,7 +463,7 @@ Examples include the legacy Scheduler file import and literal status payloads.
 
 **Decision:** public text values use `std::string`. Timing, chip information,
 SNTP, console output, and persistence use ESP-IDF facilities. ArduinoOTA is
-available only in an Arduino framework build with `NM_ENABLE_OTA=1`.
+available only in an Arduino framework build with `NM_ENABLE_OTA_ARDUINO=1`.
 
 **Reason:** the library should build under ESP-IDF without carrying Arduino
 types or services through its Resource and network APIs.

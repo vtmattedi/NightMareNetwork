@@ -1,5 +1,5 @@
 #include <NightMare/Features.h>
-#if NM_ENABLE_OTA
+#if NM_ENABLE_OTA_ARDUINO
 #include "OTA.h"
 #include <Core/DeviceIdentity.h>
 
@@ -74,4 +74,4 @@ void onOTAEvent(ota_callback_t callback)
 {
     ota_user_callback = callback;
 }
-#endif // NM_ENABLE_OTA
+#endif // NM_ENABLE_OTA_ARDUINO

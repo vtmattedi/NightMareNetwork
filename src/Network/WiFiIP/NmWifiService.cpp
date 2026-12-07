@@ -15,7 +15,7 @@
 #if NM_ENABLE_MQTT
 #include <Network/MQTT/NmMqttConnection.h>
 #endif
-#if NM_ENABLE_OTA
+#if NM_ENABLE_OTA_ARDUINO
 #include <Util/OTA.h>
 #endif
 #if NM_ENABLE_TIME_SYNC
@@ -50,7 +50,7 @@ void startFrameworkServices()
     if (servicesStarted)
         return;
     servicesStarted = true;
-#if NM_ENABLE_OTA
+#if NM_ENABLE_OTA_ARDUINO
     initOTA();
 #endif
 #if NM_ENABLE_TIME_SYNC

@@ -808,7 +808,7 @@ not aliases and return `unknown_network_command`.
 ## OTA
 
 Firmware update by the OTA stream service ([design](../architecture/ota.md)); present only
-with `NM_ENABLE_OTA_STREAM`. Not related to `NM_ENABLE_OTA`, the ArduinoOTA wrapper.
+with `NM_ENABLE_OTA_STREAM`. Not related to `NM_ENABLE_OTA_ARDUINO`, the ArduinoOTA wrapper.
 
 ```text
 OTA START <sid> <sender> <manifest-b64> [flags]

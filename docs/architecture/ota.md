@@ -11,7 +11,7 @@ order: 60
 `src/Ota/`); the MQTT sender `nm-ota` (OTA-T1, `tools/nm-ota/`) is implemented, the serial
 transport and the backend are later tasks. Replaces the ArduinoOTA
 wrapper in `src/Util/OTA.cpp` as the way to update boards in the field; ArduinoOTA
-(`NM_ENABLE_OTA`) stays available for the bench only and is independent of this service.
+(`NM_ENABLE_OTA_ARDUINO`, formerly `NM_ENABLE_OTA`) stays available for the bench only and is independent of this service.
 Where this page and the code differ, the code is right; see [Implementation](#implementation).
 
 ## Goal
@@ -394,6 +394,35 @@ is built in. A board with a single `factory` slot (Holmes today) reports `false`
 answers `OTA START` with `unavailable`. `slotSize` is the size of the inactive slot, `running`
 the label of the running one, `board` falls back to `unknown` when the hardware profile has no
 host model. A build without `NM_ENABLE_OTA_STREAM` reports only `{"available": false}`.
+
+## Update paths
+
+One receiver, several ways to start an update. The receiver is the stream OTA: engine, window,
+manifest, signature check, board check, probation and rollback. Every path below only decides
+how an update is started and where the bytes come from, so the trust rules apply once, in the
+same place, whichever path a board was built with. Each path is its own compile-time switch, so a
+board carries only the paths it uses, and an enabled path starts on a command or a user action,
+never by itself (no open port and no fetch loop on an idle board).
+
+| Switch | Path | Status | Signed | Typical board |
+|---|---|---|---|---|
+| `NM_ENABLE_OTA_STREAM` | The receiver, driven over NMNW by `nm-ota` or the backend, through MQTT or a gateway; includes the serial transport (`OTA DATA` console lines) | implemented, bench pending | yes | every board that can be updated remotely |
+| `NM_ENABLE_OTA_ARDUINO` | ArduinoOTA listener (UDP 3232), for the bench and for boards that do not have the stream OTA yet. Old name: `NM_ENABLE_OTA` | implemented | no | Wi-Fi boards during bring-up |
+| `NM_ENABLE_OTA_PUSH` | A TCP listener a PC pushes to (the DashLink push of Dashboard and Dash-P4), feeding the receiver | planned; the two boards keep their private writers until then | yes | boards that need an offline path without MQTT |
+| `NM_ENABLE_OTA_PULL` | The board fetches an image from a URL and feeds the receiver | planned | yes | Wi-Fi boards with internet |
+
+`NM_ENABLE_OTA_PUSH` and `NM_ENABLE_OTA_PULL` are not defined by the library yet; they are the
+names reserved for these paths. Rules for every path:
+
+- **One verification.** A path supplies ranges and bytes. It never writes a slot itself and never
+  decides whether an image is accepted.
+- **Nothing runs by default.** A listener opens on a command or a user action and closes on its
+  own after an idle time, the way DashLink update mode does.
+- **Unsigned paths are marked.** ArduinoOTA writes an image with no signature check. Building it
+  together with `NM_ENABLE_OTA_STREAM` produces a compiler warning, since it bypasses the trust
+  rules; keep it for the bench.
+- **Footprint.** The receiver is the only part with real size and it is optional. A board with
+  one application slot (an ESP-NOW child on a factory-only table) keeps all of them off.
 
 ## Receiver state machine
 

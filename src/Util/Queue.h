@@ -66,4 +66,4 @@ public:
     }
 }
 
-#endif // NM_ENABLE_OTA
+#endif // NM_ENABLE_OTA_ARDUINO

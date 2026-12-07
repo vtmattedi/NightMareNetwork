@@ -88,16 +88,35 @@
 #ifndef NM_NTP_SERVER_3
 #define NM_NTP_SERVER_3 "time.google.com"
 #endif
-#ifndef NM_ENABLE_OTA
+// Firmware update paths. Each is its own switch, so a board compiles only the ones it uses (see
+// docs/architecture/ota.md, "Update paths"). Nothing here listens or fetches by default: an
+// enabled path starts on a command or a user action.
+//
+// NM_ENABLE_OTA_ARDUINO: the ArduinoOTA wrapper (src/Util/OTA.cpp), for the bench and for boards
+// that do not have the stream OTA yet. It has no image signature check. Arduino framework only.
+// NM_ENABLE_OTA is the old name of the same switch and still works as an alias.
+#ifndef NM_ENABLE_OTA_ARDUINO
+#if defined(NM_ENABLE_OTA) && NM_ENABLE_OTA
+#define NM_ENABLE_OTA_ARDUINO 1
+#else
+#define NM_ENABLE_OTA_ARDUINO 0
+#endif
+#endif
+// The alias is kept for old configs and reflects the final value, never the other way round.
+#undef NM_ENABLE_OTA
+#if NM_ENABLE_OTA_ARDUINO
+#define NM_ENABLE_OTA 1
+#else
 #define NM_ENABLE_OTA 0
 #endif
 
-#if NM_ENABLE_OTA && !defined(ARDUINO)
-#error "NM_ENABLE_OTA requires the Arduino framework; other NightMare modules support ESP-IDF"
+#if NM_ENABLE_OTA_ARDUINO && !defined(ARDUINO)
+#error "NM_ENABLE_OTA_ARDUINO requires the Arduino framework; other NightMare modules support ESP-IDF"
 #endif
 // Firmware updates streamed over NightMare Network itself (src/Ota, docs/architecture/ota.md):
 // receiver, signature check, probation and rollback. Works on both frameworks and is
-// independent of NM_ENABLE_OTA above, the ArduinoOTA wrapper kept for the bench.
+// independent of NM_ENABLE_OTA_ARDUINO above, the ArduinoOTA wrapper kept for the bench.
+// Its serial transport (`OTA DATA` console lines) is part of this switch.
 // NM_OTA_TRUSTED_KEYS lists the Ed25519 public keys an image may be signed with, as
 //   #define NM_OTA_TRUSTED_KEYS {"nm-2026", "<64 hex digits>"}, {"nm-2027", "<64 hex digits>"},
 // (a comma after every entry). Without keys the board refuses every image.
@@ -333,11 +352,14 @@
 #if NM_ENABLE_WIFI && !NM_ENABLE_SETTINGS
 #error "NM_ENABLE_WIFI requires NM_ENABLE_SETTINGS in the current implementation"
 #endif
-#if NM_ENABLE_OTA && !NM_ENABLE_WIFI
-#error "NM_ENABLE_OTA requires NM_ENABLE_WIFI"
+#if NM_ENABLE_OTA_ARDUINO && !NM_ENABLE_WIFI
+#error "NM_ENABLE_OTA_ARDUINO requires NM_ENABLE_WIFI"
 #endif
-#if NM_ENABLE_OTA && !NM_ENABLE_SETTINGS
-#error "NM_ENABLE_OTA requires NM_ENABLE_SETTINGS"
+#if NM_ENABLE_OTA_ARDUINO && !NM_ENABLE_SETTINGS
+#error "NM_ENABLE_OTA_ARDUINO requires NM_ENABLE_SETTINGS"
+#endif
+#if NM_ENABLE_OTA_ARDUINO && NM_ENABLE_OTA_STREAM
+#warning "NM_ENABLE_OTA_ARDUINO and NM_ENABLE_OTA_STREAM are both on: ArduinoOTA writes an image without the signature check, so it bypasses the stream OTA's trust rules. Keep it for the bench only."
 #endif
 #if NM_ENABLE_OTA_STREAM && !NM_ENABLE_NETWORK
 #error "NM_ENABLE_OTA_STREAM requires NM_ENABLE_NETWORK: the image travels over the transport"

@@ -629,7 +629,8 @@ void TelemetryService::appendBuild(JsonObject dst) const
     features["jobs"] = NM_ENABLE_JOBS != 0;
     features["telemetry"] = NM_ENABLE_TELEMETRY != 0;
     features["time_sync"] = NM_ENABLE_TIME_SYNC != 0;
-    features["ota"] = NM_ENABLE_OTA != 0;
+    features["ota"] = NM_ENABLE_OTA_ARDUINO != 0;
+    features["ota_arduino"] = NM_ENABLE_OTA_ARDUINO != 0;
     features["ota_stream"] = NM_ENABLE_OTA_STREAM != 0;
     features["http"] = NM_ENABLE_HTTP != 0;
     features["websocket"] = NM_ENABLE_WEBSOCKET != 0;

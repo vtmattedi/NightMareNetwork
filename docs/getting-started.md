@@ -152,7 +152,7 @@ The library currently declares these dependencies:
 ArduinoJson ^7.0.0
 ```
 
-`NM_ENABLE_OTA=1` requires an Arduino framework build because that optional
+`NM_ENABLE_OTA_ARDUINO=1` requires an Arduino framework build because that optional
 module uses ArduinoOTA. The other modules use ESP-IDF APIs. Public text values
 use `std::string`, including Resource payloads and Config values. An existing
 LittleFS partition is reset when the new SPIFFS storage is first mounted.
@@ -232,7 +232,7 @@ A useful explicit default configuration is:
 #define NM_NTP_SERVER_2 "time.nist.gov"
 #define NM_NTP_SERVER_3 "time.google.com"
 
-#define NM_ENABLE_OTA 0
+#define NM_ENABLE_OTA_ARDUINO 0
 #define NM_ENABLE_HTTP 0
 #define NM_ENABLE_WEBSOCKET 0
 #define NM_ENABLE_LVGL 0

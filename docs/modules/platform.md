@@ -53,7 +53,7 @@ Example:
 
 #define NM_FIRMWARE_VERSION "1.2.0"
 
-#define NM_ENABLE_OTA 1
+#define NM_ENABLE_OTA_ARDUINO 1
 #define NM_ENABLE_HTTP 0
 #define NM_ENABLE_WEBSOCKET 0
 
@@ -84,7 +84,7 @@ NM_ENABLE_SCHEDULER            1
 NM_ENABLE_JOBS                 1
 NM_ENABLE_TIME_SYNC            1
 
-NM_ENABLE_OTA                  0
+NM_ENABLE_OTA_ARDUINO           0
 NM_ENABLE_HTTP                 0
 NM_ENABLE_WEBSOCKET            0
 NM_ENABLE_LVGL                 0
@@ -626,7 +626,7 @@ onTimeSync(callback);
 OTA is disabled by default:
 
 ```text
-NM_ENABLE_OTA 0
+NM_ENABLE_OTA_ARDUINO 0
 ```
 
 When enabled, it depends on WiFi + Settings and is initialized on the first successful WiFi connection.

@@ -48,7 +48,7 @@
 #if NM_ENABLE_TIME_SYNC
 #include <Util/TimeSyncronization.h>
 #endif
-#if NM_ENABLE_OTA
+#if NM_ENABLE_OTA_ARDUINO
 #include <Util/OTA.h>
 #endif
 #if NM_ENABLE_OTA_STREAM

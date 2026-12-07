@@ -1,6 +1,6 @@
 #pragma once
 #include <NightMare/Features.h>
-#if NM_ENABLE_OTA
+#if NM_ENABLE_OTA_ARDUINO
 #include <ArduinoOTA.h>
 #include <Core/SystemState.h>
 #define OTA_TIMEOUT_MS 5000
@@ -17,4 +17,4 @@ enum OTA_INFO
 typedef void (*ota_callback_t)(OTA_INFO info, int data);
 void initOTA();
 void onOTAEvent(ota_callback_t callback);
-#endif // NM_ENABLE_OTA
+#endif // NM_ENABLE_OTA_ARDUINO
