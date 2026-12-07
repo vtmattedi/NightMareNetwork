@@ -635,6 +635,15 @@ void TelemetryService::appendBuild(JsonObject dst) const
     features["http"] = NM_ENABLE_HTTP != 0;
     features["websocket"] = NM_ENABLE_WEBSOCKET != 0;
     features["lvgl"] = NM_ENABLE_LVGL != 0;
+    // The update paths this build has, by name; an empty list means the firmware cannot be updated over the air.
+    // "arduino": ArduinoOTA push from the PC; "stream": signed images over NightMare Network (and serial).
+    JsonArray otaPaths = dst["ota_paths"].to<JsonArray>();
+#if NM_ENABLE_OTA_ARDUINO
+    otaPaths.add("arduino");
+#endif
+#if NM_ENABLE_OTA_STREAM
+    otaPaths.add("stream");
+#endif
 }
 
 // Capability of the OTA stream service; see docs/architecture/ota.md.

@@ -312,6 +312,11 @@ websocket
 lvgl
 ```
 
+Next to `features`, the build section carries `ota_paths`: the update paths compiled into this firmware, by
+name. `[]` means none (the board can only be updated by cable), `["arduino"]` is ArduinoOTA only,
+`["arduino","stream"]` has both. Known names: `arduino`, `stream`; `push` and `pull` are reserved. Tools and
+the backend read it to know how a board can be updated before they try.
+
 Example:
 
 ```json
@@ -337,7 +342,8 @@ Example:
     "http": false,
     "websocket": false,
     "lvgl": false
-  }
+  },
+  "ota_paths": []
 }
 ```
 
