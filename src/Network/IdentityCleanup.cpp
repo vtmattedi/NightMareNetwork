@@ -7,7 +7,7 @@
 #include <Core/DeviceIdentity.h>
 #include <Core/ResourcesManager.h>
 #if NM_GATEWAY_MQTT
-#include <Gateway/EspMqtt/espMqtt.h>
+#include <Gateway/Uplink/GatewayUplink.h>
 #endif
 
 IdentityCleanupResult processPendingIdentityCleanup()
@@ -23,7 +23,7 @@ IdentityCleanupResult processPendingIdentityCleanup()
     // A gateway accepts a retained publish into its vault even while the
     // uplink is down, and a tombstone made then never reaches the broker:
     // wait for the uplink.
-    if (!mqtt_is_connected())
+    if (!NightMareGateway_uplinkConnected())
         return IdentityCleanupResult::PENDING;
 #endif
 

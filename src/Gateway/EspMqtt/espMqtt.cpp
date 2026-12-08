@@ -1,6 +1,7 @@
 #include <Gateway/NightMareGateway.h>
 #if NM_GATEWAY_MQTT
 #include <Gateway/EspMqtt/espMqtt.h>
+#include <Gateway/Uplink/GatewayUplink.h>
 #include "mqtt_client.h"
 #include "mqtt5_client.h"
 #include <Core/Logs.h>
@@ -477,13 +478,18 @@ bool mqtt_startDiagTest(uint32_t bytes, uint32_t count)
     return true;
 }
 
+static bool publishNow(const NightMare::Message &message)
+{
+    return mqtt_publish_immediate(s_client, message);
+}
+
 // Publishes the gateway's retained truth, and only then subscribes so the
 // broker's retained replay can't overwrite it. On failure the connection is
 // dropped: a half-prepared session would look up while nothing is subscribed.
 static void run_session_setup(void)
 {
     const uint32_t session = s_session.load();
-    const bool prepared = mqtt_prepare_session(s_client);
+    const bool prepared = GatewayUplink_prepareSession(publishNow);
     if (session != s_session.load() || !s_connected.load(std::memory_order_acquire))
         return; // the connection went away meanwhile; the next CONNECTED starts over
 
@@ -645,7 +651,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             if (isHardwareTopic(s_partial.topic))
                 HW_TRACE("mqtt rx '%s' %u B retain=%d", s_partial.topic.c_str(), (unsigned)s_partial.payload.size(),
                          (int)s_partial.persistent);
-            mqtt_onMessage(std::move(s_partial));
+            GatewayUplink_deliver(std::move(s_partial));
             s_partial = NightMare::Message();
         }
         break;
@@ -828,6 +834,26 @@ bool mqtt_publish_immediate(esp_mqtt_client_handle_t client,
 bool mqtt_is_connected(void)
 {
     return s_connected.load(std::memory_order_acquire);
+}
+
+// The broker already sends everything in the namespace (subscribeToEverything),
+// so per-filter subscriptions are accepted and need nothing.
+static bool acceptFilter(const char *)
+{
+    return true;
+}
+
+static bool publishMessage(NightMare::Message message)
+{
+    return mqtt_publish(std::move(message));
+}
+
+const GatewayUplink &mqtt_uplink(void)
+{
+    static const GatewayUplink uplink = {
+        "mqtt", mqtt_init, mqtt_stop, mqtt_is_connected, publishMessage, acceptFilter, acceptFilter, 0,
+    };
+    return uplink;
 }
 
 #endif // NM_GATEWAY_MQTT

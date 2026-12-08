@@ -1,6 +1,7 @@
 #pragma once
 #include <Gateway/NightMareGateway.h>
 #include <Gateway/Broker/Message.h>
+#include <Gateway/Uplink/GatewayUplink.h>
 #include "mqtt_client.h"
 
 // Keeps a copy of the broker settings for mqtt_init(): the client holds on to
@@ -22,7 +23,7 @@ void mqtt_stop(void);
 // Takes ownership so large payloads can be queued without another allocation.
 bool mqtt_publish(NightMare::Message message);
 
-// Synchronous publication used by mqtt_prepare_session() and mqtt_stop() to
+// Synchronous publication used by GatewayUplink_prepareSession() and mqtt_stop() to
 // establish gateway-owned truth before subscriptions admit retained replay.
 // Blocks (up to a few seconds) for a free slot in the broker's QoS1 window, so
 // never call it from an MQTT event handler.
@@ -43,11 +44,7 @@ bool mqtt_startDiagTest(uint32_t bytes, uint32_t count);
 // True once the broker has accepted the connection.
 bool mqtt_is_connected(void);
 
-// Hook invoked whenever a message arrives on any subscribed topic. Runs in
-// the esp-mqtt client task context. Implemented by the gateway.
-void mqtt_onMessage(NightMare::Message message);
-
-// Publishes the gateway's retained state and client snapshot. Called from the
-// publisher task after each connect, before the transport subscribes to normal
-// topics.
-bool mqtt_prepare_session(esp_mqtt_client_handle_t client);
+// This client as the gateway's uplink. Arriving messages go to
+// GatewayUplink_deliver() (from the esp-mqtt task); after each connect the
+// publisher task runs GatewayUplink_prepareSession() before subscribing.
+const GatewayUplink &mqtt_uplink(void);
