@@ -310,6 +310,15 @@ void espDeviceManager::expire(uint64_t nowMs, void (*onLost)(Device &device))
     }
 }
 
+void espDeviceManager::removeAllPeers()
+{
+    for (const Device &device : devices)
+        removePeer(device.linkMac());
+    for (const PendingHandshake &entry : pending)
+        if (entry.active)
+            removePeer(entry.mac);
+}
+
 void espDeviceManager::reset()
 {
     for (Device &device : devices)

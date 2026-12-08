@@ -4,6 +4,7 @@
 #include "EspNowClient.h"
 #include "NightMareEspNow/Auth.h"
 #include "NightMareEspNow/Frame.h"
+#include "NightMareEspNow/Radio.h"
 #include "Core/Logs.h"
 #include "Core/DeviceIdentity.h"
 #include <esp_now.h>
@@ -32,6 +33,7 @@ namespace NightMare::EspNowClient
     namespace
     {
         namespace Auth = NightMare::EspNowAuth;
+        namespace Radio = NightMare::EspNowRadio;
 
         // Use the shared NightMare logger for consistent connection diagnostics.
         constexpr char TagLink[] = "ESPNOW";  // search, handshake, session state
@@ -332,6 +334,8 @@ namespace NightMare::EspNowClient
         bool sendRaw(const uint8_t *mac, const Frame &frame)
         {
             Guard guard(sendMutex);
+            // One frame in flight on the radio, whether this side or the gateway side sends it.
+            Radio::SendScope scope(Radio::Role::Client);
             xSemaphoreTake(sendDone, 0); // drop a stale completion from a timed-out send
             const esp_err_t err = esp_now_send(mac, reinterpret_cast<const uint8_t *>(&frame),
                                                frameSize(frame));
@@ -583,6 +587,7 @@ namespace NightMare::EspNowClient
             memcpy(gatewayMac, mac, 6);
             gatewayKnown = true;
             portEXIT_CRITICAL(&lock);
+            Radio::setClientLink(mac); // its frames reach us even when a gateway shares the radio
             hs.peerEncrypted = false;
             LOG(TagLink, "gateway %s on ch %u", macText(mac).text, currentChannel());
             return true;
@@ -621,6 +626,7 @@ namespace NightMare::EspNowClient
                 return;
             LOG(TagLink, "forgetting gateway %s", macText(mac).text);
             esp_now_del_peer(mac);
+            Radio::setClientLink(nullptr);
             portENTER_CRITICAL(&lock);
             gatewayKnown = false;
             selectedGatewayId[0] = '\0';
@@ -1293,41 +1299,20 @@ namespace NightMare::EspNowClient
         if (!ensureRxLog())
             LOG_WARNING(TagLink, "no receive-side logging: could not start its task");
 
-        const esp_err_t err = esp_now_init();
-        if (err != ESP_OK)
-        {
-            LOG_ERROR(TagLink, "esp_now_init failed: %s", esp_err_to_name(err));
-            return false;
-        }
         // The namespace's PMK, the same one the gateway derives from the key and
-        // namespace, not Espressif's default. Radio-global, so set once, here,
-        // before any encrypted peer exists.
+        // namespace, not Espressif's default. The radio layer starts ESP-NOW
+        // (power save off, PMK, broadcast peer) unless a gateway on this board
+        // already did. Power save matters: in modem sleep the radio only wakes
+        // around the AP's beacons, so the gateway's beacons and replies are missed.
         uint8_t pmk[Auth::PmkSize];
-        const bool pmkOk = Auth::networkPmk(Psk, PskLength, nsId, nsIdLength, pmk) &&
-                           esp_now_set_pmk(pmk) == ESP_OK;
+        const bool pmkOk = Auth::networkPmk(Psk, PskLength, nsId, nsIdLength, pmk);
+        const bool attached = pmkOk && Radio::attach(Radio::Role::Client, pmk, receiveCallback, sendCallback);
         Auth::wipe(pmk, sizeof(pmk));
-        if (!pmkOk)
+        if (!attached)
         {
-            LOG_ERROR(TagLink, "could not set the ESP-NOW PMK");
-            esp_now_deinit();
+            LOG_ERROR(TagLink, pmkOk ? "ESP-NOW could not start" : "could not derive the ESP-NOW PMK");
             return false;
         }
-        esp_now_register_recv_cb(receiveCallback);
-        esp_now_register_send_cb(sendCallback);
-
-        // The station default is modem sleep: once associated, the radio only wakes around the
-        // AP's beacons, so the gateway's ESP-NOW beacons and replies mostly arrive while it is off.
-        const esp_err_t ps = esp_wifi_set_ps(WIFI_PS_NONE);
-        if (ps != ESP_OK)
-            LOG_WARNING(TagLink, "could not disable Wi-Fi power save: %s", esp_err_to_name(ps));
-
-        esp_now_peer_info_t broadcast = {};
-        memcpy(broadcast.peer_addr, BroadcastMac, 6);
-        broadcast.ifidx = WIFI_IF_STA;
-        broadcast.encrypt = false;
-        const esp_err_t peer = esp_now_add_peer(&broadcast);
-        if (peer != ESP_OK && peer != ESP_ERR_ESPNOW_EXIST)
-            LOG_ERROR(TagLink, "adding the broadcast peer failed: %s", esp_err_to_name(peer));
 
         portENTER_CRITICAL(&lock);
         gatewayKnown = false;
@@ -1347,9 +1332,7 @@ namespace NightMare::EspNowClient
             LOG_ERROR(TagLink, "could not create the client task");
             running = false;
             taskExited = true;
-            esp_now_unregister_recv_cb();
-            esp_now_unregister_send_cb();
-            esp_now_deinit();
+            Radio::detach(Radio::Role::Client); // no gateway peer was added yet
             setState(State::STOPPED);
             return false;
         }
@@ -1367,9 +1350,12 @@ namespace NightMare::EspNowClient
         wakeTask();
         for (int i = 0; i < 100 && !taskExited; ++i)
             vTaskDelay(pdMS_TO_TICKS(10));
-        esp_now_unregister_recv_cb();
-        esp_now_unregister_send_cb();
-        esp_now_deinit(); // drops every peer, the session key with them
+        // Deinit drops every peer, the session key with them, when the client was
+        // the radio's only user. If a gateway keeps ESP-NOW up, drop ours by hand.
+        uint8_t gateway[6];
+        const bool hadGateway = gatewayAddress(gateway);
+        if (Radio::detach(Radio::Role::Client) && hadGateway)
+            esp_now_del_peer(gateway);
         portENTER_CRITICAL(&lock);
         gatewayKnown = false;
         selectedGatewayId[0] = '\0';

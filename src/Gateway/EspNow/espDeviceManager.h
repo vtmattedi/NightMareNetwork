@@ -102,6 +102,10 @@ public:
     // kind only (the ones whose last will should fire), before removal.
     void expire(uint64_t nowMs, void (*onLost)(NightMare::Device &device) = nullptr);
 
+    // Removes the radio peer of every session and pending handshake, for when
+    // the gateway stops but ESP-NOW stays up for the client side.
+    void removeAllPeers();
+
     // Drops every session and pending handshake without touching the radio or
     // firing last wills: for when the whole ESP-NOW stack is being torn down.
     void reset();
