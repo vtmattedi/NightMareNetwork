@@ -100,7 +100,6 @@ def test_cancel_and_busy(profile, receivers, firmware, capsys):
 
 
 @pytest.mark.parametrize("kwargs,args,code_word", [
-    (dict(board="Another Board"), [], "wrong_board"),
     (dict(chip="esp32s3"), [], "wrong_chip"),
     (dict(running="1.9.0+0.gaaaaaaa"), [], "older_version"),
     (dict(slot_size=1000), [], "too_big"),

@@ -5,7 +5,7 @@ platformio.ini of the firmware project:
     [env:esp32dev]
     upload_protocol = custom
     extra_scripts = post:path/to/nm_ota_upload.py     ; or the copy in lib_deps / the submodule
-    custom_nm_board = ESP32 DevKitC                   ; hardware profile model, as /info ota.board
+    custom_nm_board = ESP32 DevKitC                   ; optional label for the image (not checked)
     custom_nm_ns = turing                             ; optional: login profile (default profile otherwise)
     custom_nm_flags = --allow-downgrade               ; optional: extra nm-ota flash flags
 

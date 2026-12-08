@@ -67,7 +67,7 @@ asked with `OTA STATUS`. At 115200 baud expect about 7 KB/s. Protocol:
 [env:esp32dev]
 upload_protocol = custom
 extra_scripts = post:path/to/nm_ota_upload.py
-custom_nm_board = ESP32 DevKitC
+custom_nm_board = ESP32 DevKitC   ; optional label, not checked
 custom_nm_ns = turing            ; optional
 ```
 

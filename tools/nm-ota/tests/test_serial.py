@@ -167,7 +167,6 @@ def test_scheduled_commit(boards, firmware, capsys):
 
 
 @pytest.mark.parametrize("kwargs,code_word", [
-    (dict(board="Another Board"), "wrong_board"),
     (dict(running="1.9.0+0.gaaaaaaa"), "older_version"),
     (dict(available=False), "unavailable"),
 ])

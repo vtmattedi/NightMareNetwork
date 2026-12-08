@@ -39,7 +39,6 @@ const char *errorName(Error error)
     case Error::Unavailable: return "unavailable";
     case Error::UnsupportedTarget: return "unsupported_target";
     case Error::WrongChip: return "wrong_chip";
-    case Error::WrongBoard: return "wrong_board";
     case Error::OlderVersion: return "older_version";
     case Error::DirtyImage: return "dirty_image";
     case Error::TooBig: return "too_big";
@@ -348,10 +347,10 @@ Reply Engine::start(const std::string &sidText, const std::string &sender,
     case SignatureResult::UnknownKey: return fail(Error::UnknownKey);
     case SignatureResult::BadSignature: return fail(Error::BadSignature);
     }
+    // An image targets a chip model only (docs: "Chip check"). The manifest's board field is a
+    // label from the sender and is never compared: any board with this chip may run the image.
     if (m.chip != platform_.chip())
         return fail(Error::WrongChip);
-    if (m.board != platform_.board())
-        return fail(Error::WrongBoard);
     if (m.size == 0 || m.size > platform_.slotSize())
         return fail(Error::TooBig);
     uint16_t rMajor = 0, rMinor = 0, rPatch = 0;

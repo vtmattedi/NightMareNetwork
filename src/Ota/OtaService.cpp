@@ -8,7 +8,6 @@
 #include <Core/Logs.h>
 #include <Core/PlatformClock.h>
 #include <Core/Time.h>
-#include <NightMare/HardwareProfile.h>
 #include <Network/NmConnection.h>
 
 #include <esp_app_format.h>
@@ -81,13 +80,6 @@ struct Outgoing
     std::string json;
 };
 
-const char *boardName()
-{
-    const NMHardware::Profile profile = NMHardware::getProfile();
-    const char *model = NMHardware::assemblyModel(profile, profile.hostAssembly);
-    return model != nullptr && model[0] != '\0' ? model : "unknown";
-}
-
 // ---------------------------------------------------------------------------------------
 
 class EspPlatform : public Platform
@@ -111,7 +103,6 @@ public:
     uint32_t nowMs() override { return NightMare::Platform::monotonicMillis(); }
     int64_t epoch() override { return NightMare::Time::valid() ? static_cast<int64_t>(NightMare::Time::now()) : 0; }
     const char *chip() override { return CONFIG_IDF_TARGET; }
-    const char *board() override { return boardName(); }
     uint16_t chipId() override { return ThisChipId; }
     const char *runningVersion() override { return NM_FIRMWARE_VERSION; }
     const char *runningSlot() override { return runningLabel(); }
@@ -474,7 +465,6 @@ void describe(JsonObject dst)
     dst["slotSize"] = begun ? platform.slotBytes() : 0;
     dst["running"] = begun ? platform.runningLabel() : "";
     dst["chip"] = CONFIG_IDF_TARGET;
-    dst["board"] = boardName();
 }
 }
 }

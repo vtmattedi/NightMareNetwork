@@ -6,7 +6,7 @@ ERROR_TEXT = {
     "unavailable": "the board has no OTA support: the firmware lacks the service or has a single application slot",
     "unsupported_target": "the board accepts only 'app' images",
     "wrong_chip": "the image was built for another chip",
-    "wrong_board": "the image was built for another hardware profile (board)",
+    "wrong_board": "old firmware (before 2026-12-08) checks the image label: pack with --board set to the device's /info ota.board",
     "older_version": "the image is older than the running version (use --allow-downgrade)",
     "dirty_image": "the image was built from uncommitted changes (use --allow-dirty)",
     "too_big": "the image does not fit the board's inactive application slot",

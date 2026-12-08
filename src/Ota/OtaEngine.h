@@ -36,7 +36,6 @@ enum class Error : uint8_t
     Unavailable,
     UnsupportedTarget,
     WrongChip,
-    WrongBoard,
     OlderVersion,
     DirtyImage,
     TooBig,
@@ -91,7 +90,6 @@ public:
     virtual int64_t epoch() = 0;
 
     virtual const char *chip() = 0;    // "esp32", "esp32s3", ...
-    virtual const char *board() = 0;   // the hardware profile's assembly model
     virtual uint16_t chipId() = 0;     // esp_chip_id_t as written in an image header
     virtual const char *runningVersion() = 0;
     virtual const char *runningSlot() = 0;

@@ -77,8 +77,7 @@ class FakeReceiver:
         self.bus.publish(self.addr, "status", json.dumps(status), retain=True)
         info = {"identity": {"name": self.label, "hardware": self.addr},
                 "hardware": {"board": self.board, "chip": self.chip.upper()},
-                "ota": ({"available": True, "slotSize": self.slot_size, "running": "ota_0", "chip": self.chip,
-                         "board": self.board} if self.available else {"available": False})}
+                "ota": ({"available": True, "slotSize": self.slot_size, "running": "ota_0", "chip": self.chip} if self.available else {"available": False})}
         self.bus.publish(self.addr, "info", json.dumps(info), retain=True)
 
     def _publish_state(self):
@@ -274,8 +273,6 @@ class FakeReceiver:
             self._err("bad_signature")
         if m.chip != self.chip:
             self._err("wrong_chip")
-        if m.board != self.board:
-            self._err("wrong_board")
         if m.size > self.slot_size or m.size == 0:
             self._err("too_big")
         if _order(m.version) < _order(self.running) and "downgrade" not in flags:

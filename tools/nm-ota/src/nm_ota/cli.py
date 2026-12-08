@@ -284,7 +284,7 @@ def build_parser():
         p.add_argument("--project-dir", help="firmware project (default: found from the .pio path or cwd)")
         p.add_argument("--env", help="PlatformIO environment (default: from the .pio path)")
         p.add_argument("--chip", help="override the chip read from the image header")
-        p.add_argument("--board", help="hardware profile model (default: custom_nm_board in platformio.ini)")
+        p.add_argument("--board", help="label for the image, not checked (default: custom_nm_board in platformio.ini, else the chip); a board on firmware before 2026-12-08 needs its exact /info ota.board model here")
         p.add_argument("--key-id", help="signing key (default: the only one)")
         p.add_argument("--lib", help="NightMareNetwork version string (default: detected)")
         p.add_argument("--lib-dir", help="NightMareNetwork checkout to `git describe`")
