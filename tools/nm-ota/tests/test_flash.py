@@ -57,7 +57,7 @@ def test_flash_end_to_end(profile, receivers, firmware, capsys):
     assert r.state == "probation"
     expected = firmware.read_bytes()
     assert bytes(r.buf) == expected
-    assert r.running.startswith("1.2.0+1.g")
+    assert r.pending.startswith("1.2.0+1.g")          # on probation: pending until confirmed
     assert "probation" in out
     assert r.frames_ok == -(-len(expected) // r.chunk)
     # confirm, then watch sees the resting state

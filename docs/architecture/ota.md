@@ -315,6 +315,12 @@ session they stay, with `error` set. `chunk` and `window` appear while receiving
 transition, every 2 seconds at most while data flows, and again whenever the transport
 connects. `confirmed` and `rolled_back` are resting states: the board accepts a new `START`.
 
+The reboot ends the session, so on `probation` the session fields are `null` again. Until the
+board confirms, the new image is `boot.pending` and `boot.running` still names the last
+confirmed one; confirming moves `pending` to `running` (and the old `running` to `previous`).
+A sender that waits for the new image after the commit therefore looks for its version in
+`boot.pending` on probation and in `boot.running` once confirmed.
+
 ### Serial transport
 
 The same commands are typed on the serial console. Because the console is line-based

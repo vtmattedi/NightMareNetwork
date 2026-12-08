@@ -309,8 +309,10 @@ def _await_boot(q, sid, version, timeout):
         if doc.get("state") == "rolled_back":
             raise NmOtaError("the board rolled back (reason: %s)" % boot.get("reason", "unknown"),
                              code="self_test_failed", exit_code=3)
-        if doc.get("state") in ("probation", "confirmed") and (boot.get("running") == version
-                                                               or doc.get("version") == version):
+        # On probation the new image is boot.pending (running still names the last confirmed one until
+        # the board confirms); once confirmed it is boot.running.
+        if doc.get("state") in ("probation", "confirmed") and version in (
+                boot.get("running"), boot.get("pending"), doc.get("version")):
             return doc
 
 

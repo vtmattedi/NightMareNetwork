@@ -102,7 +102,7 @@ def test_flash_end_to_end(boards, firmware, capsys):
     code, out, err = run(["flash", "--serial", "COM22", str(firmware)], capsys)
     assert code == 0, err
     assert r.state == "probation" and bytes(r.buf) == firmware.read_bytes()
-    assert r.running.startswith("1.2.0+1.g") and "chunk 512, window 8" in out
+    assert r.pending.startswith("1.2.0+1.g") and "chunk 512, window 8" in out
     assert r.frames_ok == -(-len(firmware.read_bytes()) // 512)
     assert b.data_errors == []
     assert b.max_line <= 724 + 0 and any(l.startswith("OTA START ") for l in b.lines_seen)
