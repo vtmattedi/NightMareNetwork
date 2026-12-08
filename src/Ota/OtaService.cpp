@@ -316,8 +316,9 @@ struct StartCall
 void startOnWorker(void *p)
 {
     StartCall *call = static_cast<StartCall *>(p);
-    call->reply = engine->start(call->message->args[0], call->message->args[1],
-                                call->message->args[2], call->message->args[3], call->transport);
+    // args[0] is the subcommand (parseNightMareMessage2 keeps it there), so the operands start at 1.
+    const std::string *a = call->message->args;
+    call->reply = engine->start(a[1], a[2], a[3], a[4], call->transport);
 }
 
 void tickOnWorker(void *)
@@ -438,9 +439,9 @@ NightMareResults executeCommand(const NightMareMessage &message, NightmareContex
             reply = call.reply;
         }
         else if (sub == "COMMIT")
-            reply = engine->commit(message.args[0], message.args[1], message.args[2]);
+            reply = engine->commit(message.args[1], message.args[2], message.args[3]);
         else if (sub == "CANCEL")
-            reply = engine->cancel(message.args[0]);
+            reply = engine->cancel(message.args[1]);
         else if (sub == "STATUS")
             reply = engine->status();
         else if (sub == "CONFIRM")
