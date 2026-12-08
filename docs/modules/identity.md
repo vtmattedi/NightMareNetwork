@@ -21,7 +21,7 @@ std::string hostname();               // DNS-safe, from the display name
 ```
 
 The **address** is the topic root. It is the hardware signature
-(`Esp32-nm-6ca172e0`) and stays it: renaming a device never moves a topic, so
+(`ESP-NM-48E7299FEB48`, see [Default name](#default-name)) and stays it: renaming a device never moves a topic, so
 no Remote Resource source, dashboard binding or gateway client entry breaks.
 It moves only when a replacement board takes over another's address
 (`ADOPT`, below).
@@ -39,8 +39,9 @@ name. The first boot of a firmware with the split migrates once: a stored name
 other than the hardware signature becomes the label, the address goes back to
 the hardware signature, and the old root is cleaned up as after an adoption
 (status, Resource states and manifests, and the `info`, `hardware` and
-`telemetry` documents). `_identity_model` records that the migration ran, so a
-later deliberate `ADOPT` is kept.
+`telemetry` documents). `_identity_model` records that the migration ran
+(`2`, or `3` after the move to full-MAC addresses), so a later deliberate
+`ADOPT` is kept.
 
 The public singleton is:
 
@@ -195,12 +196,23 @@ yet, so setting a namespace changes no behavior today.
 The default name is generated as:
 
 ```text
-Esp32-nm-<low-32-bits-of-MAC-in-hex>
+ESP-NM-<MAC>     e.g. ESP-NM-48E7299FEB48
 ```
 
-The exact example depends on the board.
+`<MAC>` is the board's factory MAC address: 12 uppercase hex digits, in the order
+the MAC is printed. Whether the board is a device or a gateway is not part of
+the address; it is the `kind` in its status.
 
 This default is also the hardware signature.
+
+### Migration from `Esp32-nm-<hex>`
+
+Older firmware used `Esp32-nm-<low-32-bits-of-MAC-in-hex>`. Boards from one
+batch can share those bits, and then two boards had one address. The first boot
+of a firmware with full-MAC addresses moves a board whose address is still its
+old `Esp32-nm-` one to `ESP-NM-<MAC>`, and cleans up the old root as after an
+adoption. An address set by `ADOPT` is kept. `_identity_model` `3` records that
+this ran.
 
 ## Valid device names
 

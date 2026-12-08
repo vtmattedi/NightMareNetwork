@@ -24,7 +24,7 @@ struct PendingIdentityCleanup
 // reported only; topics are not prefixed yet, see docs/architecture/namespaces.md).
 //
 // The address is the topic root. It is the hardware signature
-// ("Esp32-nm-6ca172e0") unless deliberately moved, which is what replacing a
+// ("ESP-NM-48E7299FEB48") unless deliberately moved, which is what replacing a
 // board is for: the new board takes over the old one's address. The label is
 // what people read ("Bedroom AC"): free text, changed at any time, published in
 // status and info and never part of a topic, so renaming a device breaks no
@@ -39,7 +39,7 @@ class DeviceIdentity
 {
 public:
     bool begin();
-    /// @brief The address: the topic root, e.g. "Esp32-nm-6ca172e0". Moves only
+    /// @brief The address: the topic root, e.g. "ESP-NM-48E7299FEB48". Moves only
     /// with an adoption (board replacement).
     const std::string &getDeviceName();
     const std::string &getAddress() { return getDeviceName(); }
@@ -56,7 +56,7 @@ public:
     static bool validLabel(const std::string &label);
     /// @brief The raw hardware ID, for machines.
     const std::string &getDeviceId();
-    /// @brief The name this board was born with, e.g. "Esp32-nm-6ca172e0":
+    /// @brief The name this board was born with, e.g. "ESP-NM-48E7299FEB48":
     /// generated from the hardware, identical to the default device name, and
     /// never changed by adoption. It says which physical board is behind a name.
     const std::string &getHardwareSignature();
@@ -117,7 +117,9 @@ private:
     bool persistPendingCleanup();
     void loadPendingCleanup();
 
-    void migrateToAddressModel(const std::string &defaultName, std::string &storedName);
+    void migrateToAddressModel(const std::string &defaultName, const std::string &legacyName,
+                               std::string &storedName);
+    void scheduleMigrationCleanup(const std::string &oldName);
     std::string deviceName_;
     std::string label_;
     std::string deviceId_;
