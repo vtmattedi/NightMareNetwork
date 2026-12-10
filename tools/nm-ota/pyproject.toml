@@ -20,6 +20,7 @@ test = ["pytest>=8"]
 
 [project.scripts]
 nm-ota = "nm_ota.cli:entry"
+nm-project-version = "nm_ota.projver:entry"
 
 [tool.setuptools.packages.find]
 where = ["src"]

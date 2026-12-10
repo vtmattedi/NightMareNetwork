@@ -3,6 +3,7 @@
 
 #include "Telemetry.h"
 #include "DeviceIdentity.h"
+#include "FirmwareVersion.h"
 #include "Scheduler.h"
 #include <esp_heap_caps.h>
 #include "DocumentPayload.h"
@@ -612,7 +613,7 @@ void TelemetryService::buildPositionalHardware(JsonDocument &doc) const
 
 void TelemetryService::appendBuild(JsonObject dst) const
 {
-    dst["firmware_version"] = NM_FIRMWARE_VERSION;
+    dst["firmware_version"] = NightMare::firmwareVersion();
     dst["date"] = __DATE__;
     dst["time"] = __TIME__;
     dst["compiler"] = __VERSION__;

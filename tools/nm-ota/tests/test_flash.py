@@ -125,7 +125,15 @@ def test_dirty_needs_flag(profile, receivers, project, capsys):
     code, _, err = run(["flash", "kitchen", str(fw)], capsys)
     assert code == 1 and "--allow-dirty" in err and r.state == "idle"     # refused before sending
     assert run(["flash", "kitchen", str(fw), "--stage", "--allow-dirty"], capsys)[0] == 0
-    assert r.manifest.dirty and r.manifest.version.endswith(".dirty")
+    assert r.manifest.dirty and ".dirty." in r.manifest.version
+
+
+def test_bench_sends_a_dirty_older_image(profile, receivers, project, capsys):
+    d, fw, git = project
+    r = receivers(running="1.9.0+0.gaaaaaaa")
+    (d / "x.txt").write_text("uncommitted")
+    assert run(["flash", "kitchen", str(fw), "--stage", "--bench"], capsys)[0] == 0
+    assert r.state == "received" and "downgrade" in r.flags and "dirty" in r.flags
 
 
 def test_hash_mismatch_reported(profile, receivers, firmware, capsys):

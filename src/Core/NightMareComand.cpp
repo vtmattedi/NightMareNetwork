@@ -3,6 +3,7 @@
 #include "NightMareCommand.h"
 #include "ConfigManager.h"
 #include "DeviceIdentity.h"
+#include "FirmwareVersion.h"
 #include "Time.h"
 #include <esp_system.h>
 #include <cmath>
@@ -929,7 +930,7 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
                       static_cast<unsigned long>(uptimeS % 60));
         row("name", gDeviceIdentity.getDisplayName());
         row("address", gDeviceIdentity.getDeviceName());
-        row("firmware", NM_FIRMWARE_VERSION);
+        row("firmware", NightMare::firmwareVersion());
         row("uptime", uptime);
         row("free heap", std::to_string(esp_get_free_heap_size()) + " bytes");
 #if NM_ENABLE_WIFI_RADIO

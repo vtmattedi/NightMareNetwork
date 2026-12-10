@@ -5,6 +5,7 @@
 #include <Ota/OtaEngine.h>
 #include <Core/ConsoleOut.h>
 #include <Core/DeviceIdentity.h>
+#include <Core/FirmwareVersion.h>
 #include <Core/Logs.h>
 #include <Core/PlatformClock.h>
 #include <Core/Time.h>
@@ -104,7 +105,7 @@ public:
     int64_t epoch() override { return NightMare::Time::valid() ? static_cast<int64_t>(NightMare::Time::now()) : 0; }
     const char *chip() override { return CONFIG_IDF_TARGET; }
     uint16_t chipId() override { return ThisChipId; }
-    const char *runningVersion() override { return NM_FIRMWARE_VERSION; }
+    const char *runningVersion() override { return NightMare::firmwareVersion(); }
     const char *runningSlot() override { return runningLabel(); }
     bool slotsAvailable() override { return available_; }
     uint32_t slotSize() override { return slotBytes(); }
@@ -357,7 +358,7 @@ void begin()
     LOG_WARNING("OTA", "ArduinoOTA is also on: it writes an image without the signature check, so it bypasses the trust rules above. Bench and recovery only.");
 #endif
     LOG("OTA", "%s, running %s from %s", platform.available() ? "two slots" : "no second slot",
-        NM_FIRMWARE_VERSION, platform.runningLabel());
+        NightMare::firmwareVersion(), platform.runningLabel());
     flush();
 }
 

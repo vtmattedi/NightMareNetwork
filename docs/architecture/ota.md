@@ -191,16 +191,56 @@ the board refuses every image (`unknown_key`) and logs a warning at boot.
 
 ### Versions
 
-The version comes from `git describe --tags` of the firmware project:
+A firmware project's version lives in its git tags and nowhere else. A release is an annotated
+tag `vMAJOR.MINOR.PATCH`; a build computes its version with `git describe --tags`:
 
-- a tag `v1.2.0` with 14 commits on top gives `version` `1.2.0+14.gabc1234` and `order`
-  `[1, 2, 0, 14]`;
-- uncommitted changes add `.dirty` and set `dirty`;
-- **without a tag** the version is `0.1.0+<commits>.g<hash>`, `order` `[0, 1, 0, <commits>]`.
+| The tree | `version` | `order` |
+| --- | --- | --- |
+| on the tag `v1.2.0` | `1.2.0+0.gabc1234` | `[1, 2, 0, 0]` |
+| 14 commits after it | `1.2.0+14.gabc1234` | `[1, 2, 0, 14]` |
+| with uncommitted or new files | `1.2.0+14.gabc1234.dirty.f3a91c` | `[1, 2, 0, 14]`, `dirty` |
+| no tag yet | `0.1.0+<commits>.g<hash>` | `[0, 1, 0, <commits>]` |
 
-The stamp is generated into the build directory. It no longer rewrites tracked files, so
-the per-project `src/Version/script.py` counters and the `include/Version.h` churn go away.
-`NM_FIRMWARE_VERSION` takes the generated value.
+The six digits after `.dirty` fingerprint the uncommitted edits, so two bench builds of one
+commit never report the same version.
+
+When to bump:
+
+- **major:** a breaking change for whoever uses the device: a Resource or Config renamed or
+  removed, or a value that changes meaning. While the project is at `0.x`, bump minor instead.
+- **minor:** new Resources, Configs or behaviour.
+- **patch:** fixes.
+
+`nm-project-version show` prints the version; `nm-project-version bump patch|minor|major` tags a
+clean tree as the next release. Pushing the tag stays a separate `git push`.
+
+#### Stamping a build
+
+```ini
+extra_scripts = pre:${platformio.libdeps_dir}/${this.__env__}/NightMareNetwork/tools/nm-ota/platformio/nm_version_stamp.py
+```
+
+The pre-script writes `nm_version.h` and `nm_version.json` into the build directory; no tracked
+file changes. The library compiles the header into one translation unit
+(`Core/FirmwareVersion.cpp`), so a new version does not rebuild the firmware, and `nm-ota` reads
+the JSON next to `firmware.bin`. The board and the manifest therefore report the same string.
+It needs git and Python, which PlatformIO already has; `nm-ota` does not have to be installed.
+
+### Bench and release
+
+Both lanes send the same signed image with the same key. They differ in what the sender allows.
+
+| | Bench | Release |
+| --- | --- | --- |
+| For | trying an edit on one board, many times an hour | what the fleet runs |
+| Tree | anything, committed or not | clean, tagged |
+| Command | `pio run -t upload --upload-port <device>` with `custom_nm_flags = --bench` in a bench environment | `nm-project-version bump ...`, build, `nm-ota flash` or the backend |
+| Dirty or older image | accepted (`--bench` lifts both) | refused |
+| `sender` | `bench@<host>` | `nm-ota@<host>` or the backend |
+
+A board on a bench build says so in its version (`.dirty.` for uncommitted edits). Going back to
+a release is an ordinary flash of it; when the bench build has a higher `order`, that needs
+`--allow-downgrade`. Probation and rollback apply to both lanes.
 
 ### Chip check
 
@@ -592,25 +632,17 @@ bootloader fallback, ESP-NOW delivery of a 2 KB chunk, and the timing of verific
 
 ## Replacing the per-project version stamp
 
-Projects (Adler, Dash-P4, Dashboard, Mycroft-headless, ...) stamp versions with
-`pre:src/Version/script.py`: it increments `src/Version/version`, rewrites `include/Version.h`
-(`VERSION`, `BUILD_TIMESTAMP`) on every upload and leaves the repository dirty. The plan, per
-project, once OTA-F1 has proven the flow (nothing here is applied to a project yet):
+Older projects stamp versions with `pre:src/Version/script.py`: it increments
+`src/Version/version`, rewrites `include/Version.h` on every upload and leaves the repository
+dirty. To move a project:
 
-1. Tag the current state (`v0.1.<last number>`), so `git describe` continues from the old
-   counter: `0.1.132` becomes `0.1.132+N.gHASH`.
-2. Add a pre-script that runs `nm-ota stamp`-style logic (the same `describe_project` as `pack`)
-   and writes `NM_FIRMWARE_VERSION` and `BUILD_TIMESTAMP` into the build directory
-   (`$BUILD_DIR/nm_version.h`, on the include path) instead of `include/Version.h`. It never
-   touches a tracked file, so `git status` stays clean after a build.
-3. Delete `src/Version/script.py`, `src/Version/version`, the `.version_no_increment*` markers and
-   the tracked `include/Version.h`, and drop the `pre:` line from `platformio.ini`. Code that
-   includes `Version.h` keeps working through a `Version.h` shim that includes `nm_version.h`,
-   so the sources do not change.
-4. The version shown by the device and the `version` in the manifest are then the same string by
-   construction, because both come from the same `git describe`.
-5. Add `custom_nm_board` and the upload hook (`tools/nm-ota/platformio/nm_ota_upload.py`) at the
-   same time, so one change per project moves it from ArduinoOTA/USB to `nm-ota`.
+1. Commit, then tag where the old counter stands (`git tag -a v0.1.132 -m v0.1.132`).
+2. Replace the old `pre:` line in `platformio.ini` with the `nm_version_stamp.py` line above, and
+   delete any hard-coded `NM_FIRMWARE_VERSION`.
+3. Delete `src/Version/`. Where the sources read `VERSION` from `include/Version.h`, switch them
+   to `NightMare::firmwareVersion()` (`<Core/FirmwareVersion.h>`) and delete the header.
+4. To push over the air, add the upload hook (`tools/nm-ota/platformio/nm_ota_upload.py`) with
+   `upload_protocol = custom`.
 
 ## Decided
 

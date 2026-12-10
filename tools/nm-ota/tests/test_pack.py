@@ -19,7 +19,7 @@ def test_describe_tag_commits_and_dirty(project):
     assert v.startswith("1.2.0+1.g") and order == (1, 2, 0, 1) and not dirty
     (d / "x.txt").write_text("changed")
     v, order, dirty = gitver.describe_project(d)
-    assert v.endswith(".dirty") and dirty and order == (1, 2, 0, 1)
+    assert ".dirty." in v and dirty and order == (1, 2, 0, 1)
     git("tag", "v1.3.0")
     git("commit", "-q", "-am", "three")
     git("tag", "v1.4.0")

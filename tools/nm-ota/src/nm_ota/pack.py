@@ -2,7 +2,7 @@
 import configparser
 from pathlib import Path
 
-from . import gitver, image, keys
+from . import gitver, image, keys, stamp
 from . import manifest as mf
 from . import nmfw
 from .errors import NmOtaError
@@ -78,6 +78,8 @@ def pack(firmware, project_dir=None, env=None, chip=None, board=None, key_id=Non
     # how to reach such a board once.
     board = board or project_setting(project, BOARD_KEY, env) or chip
 
+    # A stamped build says what it compiled in; describing the tree again could differ by now.
+    version = version or stamp.read(fw.parent)
     if version:
         ver, order, dirty = gitver.parse_version(version)
     else:
