@@ -1,0 +1,81 @@
+# NightMare Network specification: the data.
+# Behaviour is in rules.yaml, and cases/ shows what each rule means in practice.
+
+version: "1.0"
+
+transport:
+  protocol: mqtt
+  qos: 0
+
+topics:
+  # Full topic = prefix + path. With an empty namespace there is no prefix.
+  prefix: "{root}/{namespace}/"
+  default_root: nm
+  paths:
+    status:   {path: "{device}/status",                    retained: true,  from: owner}
+    manifest: {path: "{device}/manifest/msgpack",          retained: true,  from: owner}
+    state:    {path: "{device}/resource/{resource}/state", retained: true,  from: owner}
+    set:      {path: "{device}/resource/{resource}/set",   retained: false, from: anyone}
+    invoke:   {path: "{device}/resource/{resource}/invoke", retained: false, from: anyone}
+    event:    {path: "{device}/resource/{resource}/event", retained: false, from: owner}
+
+limits:
+  name_bytes: 64            # device address, resource name, argument name
+  namespace_chars: 16
+  topic_root_chars: 16
+  topic_bytes: 192          # full topic, prefix included
+  payload_bytes: 2048       # state, set, invoke and event
+  manifest_bytes: 16384
+  resources_per_device: 100
+
+names:
+  # Applies to device addresses, resource names and argument names.
+  forbidden_chars: ["/", "+", "#"]
+  forbid_control_below: 32
+  reserved_device_addresses: [all]
+  namespace_pattern: "^[a-z][a-z0-9-]{0,15}$"
+
+# Numbers go on the wire. Only ever append.
+enums:
+  kind:   {value: 0, action: 1, event: 2}
+  access: {read: 0, read_write: 1}
+  type:   {string: 0, boolean: 1, integer: 2, float: 3, struct: 4, time: 5, colour: 6}
+  hardware_flag: {reports_connection: 1, poll_configurable: 2, can_disable: 4}
+
+# How a value of each type is written as text. `writes` is what to send;
+# readers also take the forms shown in cases/values.yaml.
+value_types:
+  string:  {writes: "the bytes themselves, never empty"}
+  boolean: {writes: "true or false"}
+  integer: {writes: "decimal"}
+  float:   {writes: "shortest decimal that reads back to the same number"}
+  time:    {writes: "HH:MM:SS"}
+  colour:  {writes: "24-bit RGB as decimal, or #RRGGBBAA when alpha is not 255"}
+  struct:  {writes: "defined by the application"}
+
+documents:
+  status:
+    format: json
+    required: {address: string, online: boolean}
+    optional:
+      name: string          # label shown to people
+      hardware: string
+      timezone: string
+      via: object           # {transport, profile?, gateway?}
+      kind: string          # "service" or "gateway"; absent for a plain device
+
+  manifest:
+    format: msgpack
+    encoding_version: 3
+    document_version: 6
+    # Positional arrays: the position is the contract.
+    layout:
+      root:     [encoding_version, document_version, entries]
+      value:    [kind, name, access, type, depends_on, advertise_ms, hardware]
+      action:   [kind, name, arguments]
+      argument: [name, type, required]
+      event:    [kind, name, type]
+      hardware: [poll_ms, flags, connected, note]
+
+timing:
+  stale_after_periods: 2    # a value is stale after this many advertise periods of silence

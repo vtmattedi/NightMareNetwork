@@ -1,0 +1,24 @@
+# kind: name   -> is `input` a valid name of type `what`?
+# kind: topic  -> build the full topic from the parts.
+kind: name
+cases:
+  - {id: name-address-normal,    rule: NAME-1, what: device,    input: "ESP-NM-A1B2C3D4E5F6", valid: true}
+  - {id: name-address-friendly,  rule: NAME-1, what: device,    input: "Adler", valid: true}
+  - {id: name-address-empty,     rule: NAME-1, what: device,    input: "", valid: false}
+  - {id: name-address-slash,     rule: NAME-1, what: device,    input: "a/b", valid: false}
+  - {id: name-address-plus,      rule: NAME-1, what: device,    input: "a+b", valid: false}
+  - {id: name-address-hash,      rule: NAME-1, what: device,    input: "a#b", valid: false}
+  - {id: name-address-control,   rule: NAME-1, what: device,    input: "a\nb", valid: false}
+  - {id: name-address-reserved,  rule: NAME-1, what: device,    input: "all", valid: false}
+  - {id: name-address-64,        rule: NAME-1, what: device,    input: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", valid: true}
+  - {id: name-address-65,        rule: NAME-1, what: device,    input: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", valid: false}
+  - {id: name-resource-colon,    rule: NAME-2, what: resource,  input: "acoustic:fan:mid_threshold_db", valid: true}
+  - {id: name-resource-all,      rule: NAME-2, what: resource,  input: "all", valid: true}
+  - {id: name-resource-slash,    rule: NAME-2, what: resource,  input: "fan/speed", valid: false}
+  - {id: name-resource-empty,    rule: NAME-2, what: resource,  input: "", valid: false}
+  - {id: name-namespace-home,    rule: NAME-3, what: namespace, input: "home", valid: true}
+  - {id: name-namespace-empty,   rule: NAME-3, what: namespace, input: "", valid: true}
+  - {id: name-namespace-digits,  rule: NAME-3, what: namespace, input: "lab-2", valid: true}
+  - {id: name-namespace-upper,   rule: NAME-3, what: namespace, input: "Home", valid: false}
+  - {id: name-namespace-leading, rule: NAME-3, what: namespace, input: "2lab", valid: false}
+  - {id: name-namespace-17,      rule: NAME-3, what: namespace, input: "abcdefghijklmnopq", valid: false}

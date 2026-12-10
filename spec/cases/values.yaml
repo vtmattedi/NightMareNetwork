@@ -1,0 +1,49 @@
+# Decoding a value from text.
+#   accept: true, writes: "..."  -> decodes, and writing it back gives `writes`
+#   accept: false                -> rejected
+# For floats, compare `writes` as a number, not as text.
+# Forms not listed here (leading spaces, "inf", hex floats) are unspecified.
+kind: value
+cases:
+  - {id: bool-true,        rule: VAL-1, type: boolean, text: "true",  accept: true, writes: "true"}
+  - {id: bool-false,       rule: VAL-1, type: boolean, text: "false", accept: true, writes: "false"}
+  - {id: bool-caps,        rule: VAL-2, type: boolean, text: "TRUE",  accept: true, writes: "true"}
+  - {id: bool-one,         rule: VAL-2, type: boolean, text: "1",     accept: true, writes: "true"}
+  - {id: bool-zero,        rule: VAL-2, type: boolean, text: "0",     accept: true, writes: "false"}
+  - {id: bool-yes,         rule: VAL-2, type: boolean, text: "yes",   accept: false}
+  - {id: bool-empty,       rule: VAL-2, type: boolean, text: "",      accept: false}
+
+  - {id: int-plain,        rule: VAL-1, type: integer, text: "42",    accept: true, writes: "42"}
+  - {id: int-negative,     rule: VAL-1, type: integer, text: "-7",    accept: true, writes: "-7"}
+  - {id: int-decimal,      rule: VAL-2, type: integer, text: "5.0",   accept: false}
+  - {id: int-trailing,     rule: VAL-2, type: integer, text: "5 ",    accept: false}
+  - {id: int-word,         rule: VAL-2, type: integer, text: "five",  accept: false}
+  - {id: int-empty,        rule: VAL-2, type: integer, text: "",      accept: false}
+
+  - {id: float-plain,      rule: VAL-1, type: float,   text: "23.5",  accept: true, writes: "23.5"}
+  - {id: float-whole,      rule: VAL-2, type: float,   text: "7",     accept: true, writes: "7"}
+  - {id: float-exponent,   rule: VAL-2, type: float,   text: "1e3",   accept: true, writes: "1000"}
+  - {id: float-unit,       rule: VAL-2, type: float,   text: "23.5C", accept: false}
+  - {id: float-empty,      rule: VAL-2, type: float,   text: "",      accept: false}
+
+  - {id: string-plain,     rule: VAL-1, type: string,  text: "hello world", accept: true, writes: "hello world"}
+  - {id: string-empty,     rule: VAL-2, type: string,  text: "",      accept: false}
+
+  - {id: time-full,        rule: VAL-1, type: time,    text: "07:30:00", accept: true, writes: "07:30:00"}
+  - {id: time-no-seconds,  rule: VAL-2, type: time,    text: "07:30",    accept: true, writes: "07:30:00"}
+  - {id: time-short,       rule: VAL-2, type: time,    text: "7:5",      accept: true, writes: "07:05:00"}
+  - {id: time-compact,     rule: VAL-2, type: time,    text: "0730",     accept: true, writes: "07:30:00"}
+  - {id: time-compact-sec, rule: VAL-2, type: time,    text: "073015",   accept: true, writes: "07:30:15"}
+  - {id: time-hour-24,     rule: VAL-2, type: time,    text: "24:00",    accept: false}
+  - {id: time-minute-60,   rule: VAL-2, type: time,    text: "12:60",    accept: false}
+  - {id: time-three,       rule: VAL-2, type: time,    text: "730",      accept: false}
+
+  - {id: colour-decimal,   rule: VAL-1, type: colour,  text: "16711680",  accept: true, writes: "16711680"}
+  - {id: colour-alpha,     rule: VAL-1, type: colour,  text: "#FF000080", accept: true, writes: "#FF000080"}
+  - {id: colour-hex,       rule: VAL-2, type: colour,  text: "#FF0000",   accept: true, writes: "16711680"}
+  - {id: colour-0x,        rule: VAL-2, type: colour,  text: "0x00FF00",  accept: true, writes: "65280"}
+  - {id: colour-rgb,       rule: VAL-2, type: colour,  text: "rgb(255,0,0)",      accept: true, writes: "16711680"}
+  - {id: colour-rgba,      rule: VAL-2, type: colour,  text: "rgba(255,0,0,128)", accept: true, writes: "#FF000080"}
+  - {id: colour-hsv,       rule: VAL-2, type: colour,  text: "hsv(0,255,255)",    accept: true, writes: "16711680"}
+  - {id: colour-too-big,   rule: VAL-2, type: colour,  text: "16777216",  accept: false}
+  - {id: colour-name,      rule: VAL-2, type: colour,  text: "red",       accept: false}

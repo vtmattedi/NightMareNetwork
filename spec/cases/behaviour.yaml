@@ -1,0 +1,227 @@
+# What a node does when something happens.
+#
+# `given` names a resource from `resources` below.
+# `when` is one event; `then` is what must be observable afterwards.
+#   publishes: list of messages the node sends ([] means it sends nothing)
+#   runs: whether the action handler is called
+#   delivers: how many times the consumer's event handler is called
+#   value / available / stale: what a consumer now holds
+kind: behaviour
+
+resources:
+  level:   {kind: value,  type: integer, access: read_write, advertise_ms: 60000}
+  temp:    {kind: value,  type: float,   access: read,       advertise_ms: 60000}
+  mode:    {kind: value,  type: string,  access: read,       advertise_ms: 0}
+  beep:    {kind: action, arguments: [{name: seconds, type: integer, required: true}]}
+  reboot:  {kind: action, arguments: []}
+  pressed: {kind: event,  type: string}
+
+cases:
+  # presence
+  - id: presence-will
+    rule: PRES-1
+    role: owner
+    when: {connect_options: true}
+    then: {last_will: {topic: status, retained: true, json: {online: false}}}
+  - id: presence-connect
+    rule: PRES-2
+    role: owner
+    when: {connected: true}
+    then:
+      publishes:
+        - {topic: status, retained: true, json: {online: true}}
+        - {topic: manifest, retained: true}
+        - {topic: state, resource: level, retained: true}
+  - id: presence-graceful-stop
+    rule: PRES-3
+    role: owner
+    when: {disconnecting: true}
+    then: {publishes: [{topic: status, retained: true, json: {online: false}}]}
+  - id: presence-own-status-offline
+    rule: PRES-4
+    role: owner
+    when: {receive: {topic: status, payload: '{"online":false}', retained: true}}
+    then: {publishes: [{topic: status, retained: true, json: {online: true}}]}
+  - id: presence-own-status-cleared
+    rule: PRES-4
+    role: owner
+    when: {receive: {topic: status, payload: "", retained: true}}
+    then: {publishes: [{topic: status, retained: true, json: {online: true}}]}
+
+  # manifest never gates traffic
+  - id: manifest-mismatch-still-reads
+    rule: MAN-5
+    role: consumer
+    given: temp
+    about: the owner's manifest says string, the consumer declared float
+    when: {receive: {topic: state, payload: "21.5", retained: true, manifest_type: string}}
+    then: {value: "21.5", available: true}
+
+  # state
+  - id: state-publish-retained
+    rule: STATE-1
+    role: owner
+    given: temp
+    when: {local_change: "21.5"}
+    then: {publishes: [{topic: state, resource: temp, retained: true, payload: "21.5"}]}
+  - id: state-withdrawn
+    rule: STATE-2
+    role: consumer
+    given: temp
+    before: {value: "21.5"}
+    when: {receive: {topic: state, payload: "", retained: true}}
+    then: {value: "21.5", available: false}
+  - id: state-undecodable
+    rule: STATE-3
+    role: consumer
+    given: temp
+    before: {value: "21.5"}
+    when: {receive: {topic: state, payload: "warm", retained: true}}
+    then: {value: "21.5"}
+  - id: state-oversized
+    rule: STATE-3
+    role: consumer
+    given: mode
+    before: {value: "eco"}
+    when: {receive: {topic: state, payload_size: 2049, retained: true}}
+    then: {value: "eco"}
+  - id: state-periodic
+    rule: STATE-4
+    role: owner
+    given: temp
+    before: {value: "21.5"}
+    when: {elapsed_ms: 60000}
+    then: {publishes: [{topic: state, resource: temp, retained: true, payload: "21.5"}]}
+  - id: state-on-change-only
+    rule: STATE-4
+    role: owner
+    given: mode
+    before: {value: "eco"}
+    when: {elapsed_ms: 600000}
+    then: {publishes: []}
+  - id: state-not-yet-stale
+    rule: STATE-5
+    role: consumer
+    given: temp
+    before: {value: "21.5"}
+    when: {elapsed_ms: 119999}
+    then: {stale: false}
+  - id: state-stale
+    rule: STATE-5
+    role: consumer
+    given: temp
+    before: {value: "21.5"}
+    when: {elapsed_ms: 120000}
+    then: {stale: true}
+  - id: state-never-stale-without-period
+    rule: STATE-5
+    role: consumer
+    given: mode
+    before: {value: "eco"}
+    when: {elapsed_ms: 86400000}
+    then: {stale: false}
+
+  # set
+  - id: set-accepted
+    rule: SET-4
+    role: owner
+    given: level
+    when: {receive: {topic: set, payload: "5", retained: false}}
+    then: {publishes: [{topic: state, resource: level, retained: true, payload: "5"}]}
+  - id: set-retained
+    rule: SET-1
+    role: owner
+    given: level
+    when: {receive: {topic: set, payload: "5", retained: true}}
+    then: {publishes: []}
+  - id: set-read-only
+    rule: SET-2
+    role: owner
+    given: temp
+    when: {receive: {topic: set, payload: "5", retained: false}}
+    then: {publishes: []}
+  - id: set-undecodable
+    rule: SET-3
+    role: owner
+    given: level
+    when: {receive: {topic: set, payload: "five", retained: false}}
+    then: {publishes: []}
+  - id: set-oversized
+    rule: SET-3
+    role: owner
+    given: level
+    when: {receive: {topic: set, payload_size: 2049, retained: false}}
+    then: {publishes: []}
+
+  # invoke
+  - id: invoke-normal
+    rule: INV-3
+    role: owner
+    given: beep
+    when: {receive: {topic: invoke, payload: '{"seconds":5}', retained: false}}
+    then: {runs: true}
+  - id: invoke-empty-no-arguments
+    rule: INV-3
+    role: owner
+    given: reboot
+    when: {receive: {topic: invoke, payload: "", retained: false}}
+    then: {runs: true}
+  - id: invoke-retained
+    rule: INV-1
+    role: owner
+    given: beep
+    when: {receive: {topic: invoke, payload: '{"seconds":5}', retained: true}}
+    then: {runs: false}
+  - id: invoke-oversized
+    rule: INV-2
+    role: owner
+    given: beep
+    when: {receive: {topic: invoke, payload_size: 2049, retained: false}}
+    then: {runs: false}
+  - id: invoke-no-reply
+    rule: INV-4
+    role: owner
+    given: beep
+    when: {receive: {topic: invoke, payload: '{"seconds":5}', retained: false}}
+    then: {publishes: []}
+  - id: invoke-extra-field
+    rule: ARG-3
+    role: owner
+    given: beep
+    when: {receive: {topic: invoke, payload: '{"seconds":5,"new":1}', retained: false}}
+    then: {runs: true}
+
+  # events
+  - id: event-delivered
+    rule: EVT-1
+    role: consumer
+    given: pressed
+    when: {receive: {topic: event, payload: "short", retained: false}}
+    then: {delivers: 1}
+  - id: event-retained
+    rule: EVT-1
+    role: consumer
+    given: pressed
+    when: {receive: {topic: event, payload: "short", retained: true}}
+    then: {delivers: 0}
+  - id: event-twice
+    rule: EVT-2
+    role: consumer
+    given: pressed
+    when: {receive: {topic: event, payload: "short", retained: false, times: 2}}
+    then: {delivers: 2}
+  - id: event-empty
+    rule: EVT-3
+    role: consumer
+    given: pressed
+    when: {receive: {topic: event, payload: "", retained: false}}
+    then: {delivers: 0}
+
+  # versions
+  - id: version-newer-minor
+    rule: VER-1
+    role: consumer
+    given: temp
+    about: a newer owner adds a status field this node has never heard of
+    when: {receive: {topic: status, payload: '{"address":"x","online":true,"added_later":1}', retained: true}}
+    then: {owner_online: true}
