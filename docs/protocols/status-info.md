@@ -96,6 +96,14 @@ The same JSON shape is used for:
 
 Observers therefore do not need separate status parsers for graceful and ungraceful disconnects.
 
+### Software services
+
+A software MQTT endpoint can publish `"kind": "service"` in its retained status.
+Backend 2.0 displays it as a Service. The `online` field describes the endpoint or
+integration it represents. For example, a vacuum bridge can report `online: false`
+when the robot is unreachable and still answer controlled-console and Config
+requests while its own MQTT connection stays up. Its Last Will stays offline.
+
 ## Status and Last Will
 
 The MQTT client installs an offline Last Will for the current device's status topic.
