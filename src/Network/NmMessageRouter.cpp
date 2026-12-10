@@ -52,8 +52,15 @@ CommandSource activeSource()
                : NM_CMD_SRC_MQTT;
 }
 
-void runCommand(const std::string &payload, const std::string &replyTopic)
+void runCommand(const std::string &payload, const std::string &replyTopic, bool retained)
 {
+    // A retained command is a broker replay: it would run again on every
+    // (re)connect, and a retained REBOOT would never let the device stay up.
+    if (retained)
+    {
+        LOG_WARNING("NET", "Ignored retained command: requests are never retained");
+        return;
+    }
     NightmareContext context(activeSource(), replyTopic);
     NightMareResults result = handleNightMareCommand(payload, context);
     if (result.context.msgSource != NM_CMD_ANS_DO_NOT_RESPOND)
@@ -198,7 +205,7 @@ bool routeFramework(const std::string &fullTopic, const std::string &payload, bo
 #if NM_ENABLE_CONSOLE
     if (fullTopic == "all/console/in" || (addressedHere && relative == "console/in"))
     {
-        runCommand(payload, gDeviceIdentity.topic("console/out"));
+        runCommand(payload, gDeviceIdentity.topic("console/out"), retained);
         return true;
     }
     if (addressedHere && NightMare::Text::startsWith(relative, "console/controlled/") &&
@@ -211,7 +218,7 @@ bool routeFramework(const std::string &fullTopic, const std::string &payload, bo
         std::string reply = "console/controlled/";
         reply += id;
         reply += "/out";
-        runCommand(payload, gDeviceIdentity.topic(reply));
+        runCommand(payload, gDeviceIdentity.topic(reply), retained);
         return true;
     }
 #endif

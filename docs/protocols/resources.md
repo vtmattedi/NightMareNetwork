@@ -676,7 +676,7 @@ A writable Value receives requests at:
 <device>/resource/<name>/set
 ```
 
-The message is transient.
+The message is transient. A `/set` that arrives retained is ignored.
 
 The payload uses the same codec as `/state`.
 
@@ -778,7 +778,7 @@ An Action is invoked at:
 <device>/resource/<name>/invoke
 ```
 
-The message is transient.
+The message is transient. An `/invoke` that arrives retained is ignored.
 
 A RemoteAction can use:
 
