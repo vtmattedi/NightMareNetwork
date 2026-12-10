@@ -2933,12 +2933,23 @@ bool ResourcesManager::handleIngressMessage(const std::string &topic, const std:
         applyRemoteEvent(*static_cast<NetEventResource *>(resource), message);
         return true;
     }
-    if (operation == "set" && resource->kind_ == NetResourceType::VALUE && resource->isOwned())
+    // /set and /invoke are requests, never state. A retained one is replayed by
+    // the broker on every (re)connect and would run again each time, so it is
+    // consumed without running.
+    const bool isWrite = operation == "set" && resource->kind_ == NetResourceType::VALUE;
+    const bool isInvoke = operation == "invoke" && resource->kind_ == NetResourceType::ACTION;
+    if (retained && resource->isOwned() && (isWrite || isInvoke))
+    {
+        LOG_WARNING("RM", "Ignored retained /%s for '%s': requests are never retained",
+                    operation.c_str(), name.c_str());
+        return true;
+    }
+    if (isWrite && resource->isOwned())
     {
         applyManagedWrite(*static_cast<NetValueResource *>(resource), message);
         return true;
     }
-    if (operation == "invoke" && resource->kind_ == NetResourceType::ACTION && resource->isOwned())
+    if (isInvoke && resource->isOwned())
     {
         // Raw MQTT has nowhere to put a result; correlated callers use
         // executeAction() directly and keep it.

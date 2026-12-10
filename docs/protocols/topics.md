@@ -130,6 +130,12 @@ as last-known data.
 
 Requests, commands, and command responses are not retained.
 
+A sender must not retain a request, and a receiver ignores one that arrives with
+the retain flag set: `/set`, `/invoke`, `console/in`,
+`console/controlled/<id>/in` and `all/console/in`. A broker replays retained
+messages on every new subscription, so acting on one would repeat the command on
+each reconnect.
+
 | Topic | Retained | Purpose |
 |---|---:|---|
 | `<device>/resource/<name>/set` | no | request a writable Value change |
