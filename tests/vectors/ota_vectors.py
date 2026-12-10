@@ -194,7 +194,7 @@ def vectors():
     s("MANIFEST_GOOD", b64(good))
     variants = {
         "MANIFEST_WRONG_CHIP": dict(chip="esp32s3"),
-        "MANIFEST_WRONG_BOARD": dict(board="Other Board"),
+        "MANIFEST_OTHER_BOARD": dict(board="Other Board"),
         "MANIFEST_OLDER": dict(version="0.9.0+1.gaaaaaaa", order=(0, 9, 0, 1)),
         "MANIFEST_NEWER": dict(version="1.3.0+0.gbbbbbbb", order=(1, 3, 0, 0)),
         "MANIFEST_DIRTY": dict(dirty=True, version="1.2.0+15.gabc1234.dirty", order=(1, 2, 0, 15)),

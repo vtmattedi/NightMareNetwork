@@ -30,6 +30,7 @@ class FakeReceiver:
         self.bus, self.addr, self.label = bus, address, label
         self.chip, self.board, self.running = chip, board, running
         self.previous = ""
+        self.pending = ""                   # the new image while on probation, as the engine reports it
         self.trusted = trusted or {}
         self.slot_size, self.chunk, self.window = slot_size, chunk, window
         self.retry, self.pause_after, self.drop_after, self.reboot_delay = retry, pause_after, drop_after, reboot_delay
@@ -77,8 +78,7 @@ class FakeReceiver:
         self.bus.publish(self.addr, "status", json.dumps(status), retain=True)
         info = {"identity": {"name": self.label, "hardware": self.addr},
                 "hardware": {"board": self.board, "chip": self.chip.upper()},
-                "ota": ({"available": True, "slotSize": self.slot_size, "running": "ota_0", "chip": self.chip,
-                         "board": self.board} if self.available else {"available": False})}
+                "ota": ({"available": True, "slotSize": self.slot_size, "running": "ota_0", "chip": self.chip} if self.available else {"available": False})}
         self.bus.publish(self.addr, "info", json.dumps(info), retain=True)
 
     def _publish_state(self):
@@ -90,7 +90,7 @@ class FakeReceiver:
         doc = {"state": self.state, "sid": self.sid, "received": len(self.buf) if busy else None,
                "size": self.manifest.size if busy else None, "version": self.manifest.version if busy else None,
                "sender": self.sender if busy else None, "error": self.error,
-               "boot": {"running": self.running, "previous": self.previous or None, "pending": None,
+               "boot": {"running": self.running, "previous": self.previous or None, "pending": self.pending or None,
                         "lastResult": self.last_result}}
         if self.state in ("receiving", "paused"):
             doc["chunk"], doc["window"] = self.chunk, self.window
@@ -221,6 +221,7 @@ class FakeReceiver:
             if self.state != "probation":
                 self._err("not_ready")
             self.state, self.last_result = "confirmed", "confirmed"
+            self.previous, self.running, self.pending = self.running, self.pending, ""
             self._publish_state()
             return "confirmed"
         if sub == "ROLLBACK":
@@ -274,8 +275,6 @@ class FakeReceiver:
             self._err("bad_signature")
         if m.chip != self.chip:
             self._err("wrong_chip")
-        if m.board != self.board:
-            self._err("wrong_board")
         if m.size > self.slot_size or m.size == 0:
             self._err("too_big")
         if _order(m.version) < _order(self.running) and "downgrade" not in flags:
@@ -328,12 +327,15 @@ class FakeReceiver:
     def _boot_new(self):
         self.bus.publish(self.addr, "status", json.dumps({"name": self.label, "hardware": self.addr,
                                                           "online": False}), retain=True)
-        self.previous, self.running = self.running, self.manifest.version
+        # Like the engine: the reboot ends the session, and until probation confirms it the new
+        # image is `pending` while `running` still names the last confirmed one.
+        self.pending = self.manifest.version
+        self.sid = None
         self.state, self.error = "probation", None
         self._publish_identity()
         self._publish_state()
 
     def rollback(self, reason):
-        self.running, self.previous = self.previous, ""
+        self.pending = ""
         self.state, self.last_result, self.reason = "rolled_back", "rolled_back", reason
         self._publish_state()

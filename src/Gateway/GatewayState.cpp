@@ -3,9 +3,7 @@
 #include <Gateway/GatewayState.h>
 
 #include <Gateway/EspNow/espBroker.h>
-#if NM_GATEWAY_MQTT
-#include <Gateway/EspMqtt/espMqtt.h>
-#endif
+#include <Gateway/Uplink/GatewayUplink.h>
 #include "cJSON.h"
 #include "esp_random.h"
 #include "esp_wifi.h"
@@ -111,11 +109,7 @@ std::string networkJson(bool online)
                  ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5]);
     cJSON_AddStringToObject(radio, "bssid", bssid);
 
-#if NM_GATEWAY_MQTT
-    const bool uplinkUp = mqtt_is_connected();
-#else
-    const bool uplinkUp = false;
-#endif
+    const bool uplinkUp = NightMareGateway_uplinkConnected();
     cJSON *uplinks = cJSON_AddObjectToObject(root, "uplinks");
     cJSON *remote = cJSON_AddObjectToObject(uplinks, "remote_mqtt");
     cJSON *local = cJSON_AddObjectToObject(uplinks, "local_mqtt");

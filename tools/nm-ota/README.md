@@ -36,7 +36,7 @@ namespace (no topic prefix). The topic root defaults to `nm` (`--topic-root`).
 | `pack fw.bin [-o x.nmfw] [--project-dir --env --board --chip --key-id --lib --lib-dir --set-version]` | sign into a `.nmfw` |
 | `login`, `logout`, `profiles` | broker profiles |
 | `list`, `info <dev>`, `status <dev>` | what is in the namespace |
-| `flash <dev> <x.nmfw\|fw.bin> [--stage] [--at T] [--allow-downgrade] [--allow-dirty] [--sender L]` | send and activate |
+| `flash <dev> <x.nmfw\|fw.bin> [--stage] [--at T] [--allow-downgrade] [--allow-dirty] [--bench] [--sender L]` | send and activate; `--bench` allows a dirty or older image |
 | `commit [--at T]`, `cancel`, `confirm`, `rollback`, `watch` `<dev>` | session and probation control |
 
 `<dev>` is an address or a label. `--at` takes an epoch, `+10m`, or `2026-12-01T03:00` (local).
@@ -67,7 +67,7 @@ asked with `OTA STATUS`. At 115200 baud expect about 7 KB/s. Protocol:
 [env:esp32dev]
 upload_protocol = custom
 extra_scripts = post:path/to/nm_ota_upload.py
-custom_nm_board = ESP32 DevKitC
+custom_nm_board = ESP32 DevKitC   ; optional label, not checked
 custom_nm_ns = turing            ; optional
 ```
 

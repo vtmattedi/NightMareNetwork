@@ -9,9 +9,7 @@
 #if NM_GATEWAY_ESPNOW
 #include <Gateway/EspNow/espBroker.h>
 #endif
-#if NM_GATEWAY_MQTT
-#include <Gateway/EspMqtt/espMqtt.h>
-#endif
+#include <Gateway/Uplink/GatewayUplink.h>
 
 #ifndef NM_GATEWAY_STATUS_INTERVAL_MS
 #define NM_GATEWAY_STATUS_INTERVAL_MS 5000UL
@@ -100,11 +98,7 @@ void tick()
 #else
     update(clients, 0);
 #endif
-#if NM_GATEWAY_MQTT
-    update(uplink, mqtt_is_connected());
-#else
-    update(uplink, false);
-#endif
+    update(uplink, NightMareGateway_uplinkConnected());
     update(rxDropped, counter(g_gatewayStats.espnowRxDropped));
     update(msgsFromLocal, counter(g_gatewayStats.msgsFromLocal));
     update(msgsFromRemote, counter(g_gatewayStats.msgsFromRemote));

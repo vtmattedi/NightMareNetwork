@@ -95,7 +95,7 @@ carrier changes.
 |---|---|
 | `target` | what is written. Only `app` in v1 |
 | `chip` | chip model, for example `esp32`, `esp32c3`, `esp32s3`, `esp32p4` |
-| `board` | the hardware profile's assembly model, as reported in `/info` |
+| `board` | a label for people (by default the chip); never checked by the receiver, see [Chip check](#chip-check) |
 | `version` | display version, for example `1.2.0+14.gabc1234` |
 | `order` | `[major, minor, patch, commits]`, used for the downgrade check |
 | `dirty` | built from uncommitted changes |
@@ -155,26 +155,24 @@ binary          the application image, `size` bytes
 `nm-ota` checks the length and the SHA-256 when it loads the file; the signature is the
 board's to verify.
 
-### Declaring the board
+### Target: the chip
 
-`board` must equal the hardware profile's assembly model that the firmware reports in
-`/info` `ota.board`. `nm-ota pack` takes it from `--board`, else from the project's
-`platformio.ini`, where the project states it once next to its hardware profile:
+What an image targets is the **chip model** and nothing else: an `esp32c3` image runs on any
+ESP32-C3 board, whichever module or carrier it sits on. The chip is a fact of the silicon, read
+by the ESP-IDF SDK on both sides: `nm-ota pack` reads it from the image header the SDK wrote
+(`--chip` only overrides, with a warning when it disagrees), and the receiver takes it from
+`esp_chip_info()` and reports it in `/info` `ota.chip`. Senders (`nm-ota`, the backend) compare
+`chip` before sending; the receiver's own check stays the final word.
 
-```ini
-[env:esp32dev]
-custom_nm_board = ESP32 DevKitC     ; [env:<name>] first, then [env], then the only env that sets it
-```
+`board` stays in the manifest so the wire format does not change, but it is only a label for
+people: `nm-ota pack` fills it with the chip unless `--board` or `custom_nm_board` in
+`platformio.ini` give something more readable. No receiver or sender compares it.
 
-What an image targets is the pair (`chip`, hardware model): two facts that belong to NightMare, not to
-PlatformIO or to the project, whose names can change. A board with no hardware profile (a fresh NightMare
-base board) reports its model as `unknown`, and `nm-ota pack` without `--board` or `custom_nm_board` packs
-for exactly that, with a warning. A device that is repurposed gets a new profile and so a new model; images
-are matched against what the device reports now (`/info` `ota.chip`, `ota.board`), never against a stored
-project name. Backends compare both before sending and treat a mismatch as a refusal; the board's own check
-below stays the final word.
+**Older receivers.** Firmware built before 2026-12-08 compared `board` with its hardware
+profile's model exactly (`wrong_board`). To update such a board, pack its first chip-only image
+with `--board` set to the model it reports in `/info` `ota.board`; once it runs the new
+firmware the label no longer matters.
 
-`chip` is read from the image header (`--chip` only overrides, with a warning when it disagrees).
 `lib` is the `git describe` of the NightMareNetwork the project builds with: found in
 `include/nightmarenetwork` (submodule), `lib/nightmarenetwork`, or `.pio/libdeps/*/NightMareNetwork*`
 (then `library.json`'s version, since a PlatformIO copy has no `.git`); `--lib` and `--lib-dir` override.
@@ -193,23 +191,63 @@ the board refuses every image (`unknown_key`) and logs a warning at boot.
 
 ### Versions
 
-The version comes from `git describe --tags` of the firmware project:
+A firmware project's version lives in its git tags and nowhere else. A release is an annotated
+tag `vMAJOR.MINOR.PATCH`; a build computes its version with `git describe --tags`:
 
-- a tag `v1.2.0` with 14 commits on top gives `version` `1.2.0+14.gabc1234` and `order`
-  `[1, 2, 0, 14]`;
-- uncommitted changes add `.dirty` and set `dirty`;
-- **without a tag** the version is `0.1.0+<commits>.g<hash>`, `order` `[0, 1, 0, <commits>]`.
+| The tree | `version` | `order` |
+| --- | --- | --- |
+| on the tag `v1.2.0` | `1.2.0+0.gabc1234` | `[1, 2, 0, 0]` |
+| 14 commits after it | `1.2.0+14.gabc1234` | `[1, 2, 0, 14]` |
+| with uncommitted or new files | `1.2.0+14.gabc1234.dirty.f3a91c` | `[1, 2, 0, 14]`, `dirty` |
+| no tag yet | `0.1.0+<commits>.g<hash>` | `[0, 1, 0, <commits>]` |
 
-The stamp is generated into the build directory. It no longer rewrites tracked files, so
-the per-project `src/Version/script.py` counters and the `include/Version.h` churn go away.
-`NM_FIRMWARE_VERSION` takes the generated value.
+The six digits after `.dirty` fingerprint the uncommitted edits, so two bench builds of one
+commit never report the same version.
 
-### Board check
+When to bump:
 
-A board accepts an image only if `chip` matches its chip and `board` matches its hardware
-profile. There is no firmware or project identity: any image signed with a trusted key and
-built for the same chip and board may be installed. The image header's chip ID is checked as
-well, and `size` must fit the inactive slot.
+- **major:** a breaking change for whoever uses the device: a Resource or Config renamed or
+  removed, or a value that changes meaning. While the project is at `0.x`, bump minor instead.
+- **minor:** new Resources, Configs or behaviour.
+- **patch:** fixes.
+
+`nm-project-version show` prints the version; `nm-project-version bump patch|minor|major` tags a
+clean tree as the next release. Pushing the tag stays a separate `git push`.
+
+#### Stamping a build
+
+```ini
+extra_scripts = pre:${platformio.libdeps_dir}/${this.__env__}/NightMareNetwork/tools/nm-ota/platformio/nm_version_stamp.py
+```
+
+The pre-script writes `nm_version.h` and `nm_version.json` into the build directory; no tracked
+file changes. The library compiles the header into one translation unit
+(`Core/FirmwareVersion.cpp`), so a new version does not rebuild the firmware, and `nm-ota` reads
+the JSON next to `firmware.bin`. The board and the manifest therefore report the same string.
+It needs git and Python, which PlatformIO already has; `nm-ota` does not have to be installed.
+
+### Bench and release
+
+Both lanes send the same signed image with the same key. They differ in what the sender allows.
+
+| | Bench | Release |
+| --- | --- | --- |
+| For | trying an edit on one board, many times an hour | what the fleet runs |
+| Tree | anything, committed or not | clean, tagged |
+| Command | `pio run -t upload --upload-port <device>` with `custom_nm_flags = --bench` in a bench environment | `nm-project-version bump ...`, build, `nm-ota flash` or the backend |
+| Dirty or older image | accepted (`--bench` lifts both) | refused |
+| `sender` | `bench@<host>` | `nm-ota@<host>` or the backend |
+
+A board on a bench build says so in its version (`.dirty.` for uncommitted edits). Going back to
+a release is an ordinary flash of it; when the bench build has a higher `order`, that needs
+`--allow-downgrade`. Probation and rollback apply to both lanes.
+
+### Chip check
+
+A board accepts an image only if `chip` matches its own chip. There is no board, firmware or
+project identity: any image signed with a trusted key and built for the same chip may be
+installed, and the `board` label is ignored. The image header's chip ID is checked as well,
+and `size` must fit the inactive slot.
 
 ### Targets
 
@@ -317,6 +355,12 @@ session they stay, with `error` set. `chunk` and `window` appear while receiving
 transition, every 2 seconds at most while data flows, and again whenever the transport
 connects. `confirmed` and `rolled_back` are resting states: the board accepts a new `START`.
 
+The reboot ends the session, so on `probation` the session fields are `null` again. Until the
+board confirms, the new image is `boot.pending` and `boot.running` still names the last
+confirmed one; confirming moves `pending` to `running` (and the old `running` to `previous`).
+A sender that waits for the new image after the commit therefore looks for its version in
+`boot.pending` on probation and in `boot.running` once confirmed.
+
 ### Serial transport
 
 The same commands are typed on the serial console. Because the console is line-based
@@ -394,19 +438,18 @@ order. After `OTA COMMIT` the board reboots and the port disappears for a few se
 `/info` gains an `ota` section, filled at boot:
 
 ```json
-"ota": { "available": true, "slotSize": 1900544, "running": "ota_0", "chip": "esp32", "board": "ESP32 DevKitC" }
+"ota": { "available": true, "slotSize": 1900544, "running": "ota_0", "chip": "esp32" }
 ```
 
 `available` is true when the partition table has two application slots and the OTA service
 is built in. A board with a single `factory` slot (Holmes today) reports `false` and
 answers `OTA START` with `unavailable`. `slotSize` is the size of the inactive slot, `running`
-the label of the running one, `board` falls back to `unknown` when the hardware profile has no
-host model. A build without `NM_ENABLE_OTA_STREAM` reports only `{"available": false}`.
+the label of the running one, `chip` the chip model from `esp_chip_info()`. A build without `NM_ENABLE_OTA_STREAM` reports only `{"available": false}`.
 
 ## Update paths
 
 One receiver, several ways to start an update. The receiver is the stream OTA: engine, window,
-manifest, signature check, board check, probation and rollback. Every path below only decides
+manifest, signature check, chip check, probation and rollback. Every path below only decides
 how an update is started and where the bytes come from, so the trust rules apply once, in the
 same place, whichever path a board was built with. Each path is its own compile-time switch, so a
 board carries only the paths it uses, and an enabled path starts on a command or a user action,
@@ -454,7 +497,7 @@ idle ──START ok──► receiving ──all bytes──► received ──C
 - **Busy:** `OTA START` is refused while a session is open or the board is on probation.
 - `START` also checks, in this order: `unavailable`, arguments, the manifest (`bad_manifest`,
   `unsupported_target`), the key and signature (`unknown_key`, `bad_signature`), `wrong_chip`,
-  `wrong_board`, `too_big`, `older_version`, `dirty_image`. A failed `START` changes nothing.
+  `too_big`, `older_version`, `dirty_image`. A failed `START` changes nothing.
   `older_version` compares `order` with the running `NM_FIRMWARE_VERSION`; a running version
   that does not start with `major.minor.patch` is treated as oldest.
 
@@ -500,7 +543,7 @@ network itself is down after an update, a good image rolls back; that is accepte
 ### Errors
 
 One enum, reported in command replies and `ota/state`: `busy`, `unavailable`,
-`unsupported_target`, `wrong_chip`, `wrong_board`, `older_version`, `dirty_image`,
+`unsupported_target`, `wrong_chip`, `older_version`, `dirty_image`,
 `too_big`, `bad_manifest`, `bad_signature`, `unknown_key`, `session_mismatch`,
 `hash_mismatch`, `flash_error`, `stalled`, `cancelled`, `self_test_failed`.
 
@@ -572,7 +615,7 @@ bootloader fallback, ESP-NOW delivery of a 2 KB chunk, and the timing of verific
 
 ## Rollout
 
-1. **OTA-L1 (done):** the library service (commands, window, verify, board check, probation
+1. **OTA-L1 (done):** the library service (commands, window, verify, chip check, probation
    and rollback, `/info` capability), host tests and known-answer vectors.
 2. **OTA-T1 (done, `tools/nm-ota`):** `nm-ota` over MQTT: `keygen`, `pack` (version stamp, manifest, signature),
    `login` profiles, `list`, `info`, `flash` (`--stage`, `--at`, `--allow-downgrade`,
@@ -581,7 +624,7 @@ bootloader fallback, ESP-NOW delivery of a 2 KB chunk, and the timing of verific
 3. **OTA-T2:** the serial transport, in the library and in `nm-ota` (`--serial COM22`), both done.
 4. **OTA-F1:** enable on Sherlock, Watson and Dashboard; bench in namespace `turing`: a
    Wi-Fi board, an ESP-NOW child behind Holmes, a bad image that must roll back, a
-   wrong-board image that must be refused, cancel and disconnect mid-transfer.
+   wrong-chip image that must be refused, cancel and disconnect mid-transfer.
 5. **OTA-F2:** re-partition Holmes (single `factory` slot) and Mycroft (`Huge_App`) over
    USB, keeping NVS where it is.
 6. **OTA-B1/B2:** the backend as a sender (image store, rollouts, progress), then the web
@@ -589,25 +632,17 @@ bootloader fallback, ESP-NOW delivery of a 2 KB chunk, and the timing of verific
 
 ## Replacing the per-project version stamp
 
-Projects (Adler, Dash-P4, Dashboard, Mycroft-headless, ...) stamp versions with
-`pre:src/Version/script.py`: it increments `src/Version/version`, rewrites `include/Version.h`
-(`VERSION`, `BUILD_TIMESTAMP`) on every upload and leaves the repository dirty. The plan, per
-project, once OTA-F1 has proven the flow (nothing here is applied to a project yet):
+Older projects stamp versions with `pre:src/Version/script.py`: it increments
+`src/Version/version`, rewrites `include/Version.h` on every upload and leaves the repository
+dirty. To move a project:
 
-1. Tag the current state (`v0.1.<last number>`), so `git describe` continues from the old
-   counter: `0.1.132` becomes `0.1.132+N.gHASH`.
-2. Add a pre-script that runs `nm-ota stamp`-style logic (the same `describe_project` as `pack`)
-   and writes `NM_FIRMWARE_VERSION` and `BUILD_TIMESTAMP` into the build directory
-   (`$BUILD_DIR/nm_version.h`, on the include path) instead of `include/Version.h`. It never
-   touches a tracked file, so `git status` stays clean after a build.
-3. Delete `src/Version/script.py`, `src/Version/version`, the `.version_no_increment*` markers and
-   the tracked `include/Version.h`, and drop the `pre:` line from `platformio.ini`. Code that
-   includes `Version.h` keeps working through a `Version.h` shim that includes `nm_version.h`,
-   so the sources do not change.
-4. The version shown by the device and the `version` in the manifest are then the same string by
-   construction, because both come from the same `git describe`.
-5. Add `custom_nm_board` and the upload hook (`tools/nm-ota/platformio/nm_ota_upload.py`) at the
-   same time, so one change per project moves it from ArduinoOTA/USB to `nm-ota`.
+1. Commit, then tag where the old counter stands (`git tag -a v0.1.132 -m v0.1.132`).
+2. Replace the old `pre:` line in `platformio.ini` with the `nm_version_stamp.py` line above, and
+   delete any hard-coded `NM_FIRMWARE_VERSION`.
+3. Delete `src/Version/`. Where the sources read `VERSION` from `include/Version.h`, switch them
+   to `NightMare::firmwareVersion()` (`<Core/FirmwareVersion.h>`) and delete the header.
+4. To push over the air, add the upload hook (`tools/nm-ota/platformio/nm_ota_upload.py`) with
+   `upload_protocol = custom`.
 
 ## Decided
 

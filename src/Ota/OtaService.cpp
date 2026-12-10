@@ -5,10 +5,10 @@
 #include <Ota/OtaEngine.h>
 #include <Core/ConsoleOut.h>
 #include <Core/DeviceIdentity.h>
+#include <Core/FirmwareVersion.h>
 #include <Core/Logs.h>
 #include <Core/PlatformClock.h>
 #include <Core/Time.h>
-#include <NightMare/HardwareProfile.h>
 #include <Network/NmConnection.h>
 
 #include <esp_app_format.h>
@@ -81,13 +81,6 @@ struct Outgoing
     std::string json;
 };
 
-const char *boardName()
-{
-    const NMHardware::Profile profile = NMHardware::getProfile();
-    const char *model = NMHardware::assemblyModel(profile, profile.hostAssembly);
-    return model != nullptr && model[0] != '\0' ? model : "unknown";
-}
-
 // ---------------------------------------------------------------------------------------
 
 class EspPlatform : public Platform
@@ -111,9 +104,8 @@ public:
     uint32_t nowMs() override { return NightMare::Platform::monotonicMillis(); }
     int64_t epoch() override { return NightMare::Time::valid() ? static_cast<int64_t>(NightMare::Time::now()) : 0; }
     const char *chip() override { return CONFIG_IDF_TARGET; }
-    const char *board() override { return boardName(); }
     uint16_t chipId() override { return ThisChipId; }
-    const char *runningVersion() override { return NM_FIRMWARE_VERSION; }
+    const char *runningVersion() override { return NightMare::firmwareVersion(); }
     const char *runningSlot() override { return runningLabel(); }
     bool slotsAvailable() override { return available_; }
     uint32_t slotSize() override { return slotBytes(); }
@@ -325,8 +317,9 @@ struct StartCall
 void startOnWorker(void *p)
 {
     StartCall *call = static_cast<StartCall *>(p);
-    call->reply = engine->start(call->message->args[0], call->message->args[1],
-                                call->message->args[2], call->message->args[3], call->transport);
+    // args[0] is the subcommand (parseNightMareMessage2 keeps it there), so the operands start at 1.
+    const std::string *a = call->message->args;
+    call->reply = engine->start(a[1], a[2], a[3], a[4], call->transport);
 }
 
 void tickOnWorker(void *)
@@ -365,7 +358,7 @@ void begin()
     LOG_WARNING("OTA", "ArduinoOTA is also on: it writes an image without the signature check, so it bypasses the trust rules above. Bench and recovery only.");
 #endif
     LOG("OTA", "%s, running %s from %s", platform.available() ? "two slots" : "no second slot",
-        NM_FIRMWARE_VERSION, platform.runningLabel());
+        NightMare::firmwareVersion(), platform.runningLabel());
     flush();
 }
 
@@ -447,9 +440,9 @@ NightMareResults executeCommand(const NightMareMessage &message, NightmareContex
             reply = call.reply;
         }
         else if (sub == "COMMIT")
-            reply = engine->commit(message.args[0], message.args[1], message.args[2]);
+            reply = engine->commit(message.args[1], message.args[2], message.args[3]);
         else if (sub == "CANCEL")
-            reply = engine->cancel(message.args[0]);
+            reply = engine->cancel(message.args[1]);
         else if (sub == "STATUS")
             reply = engine->status();
         else if (sub == "CONFIRM")
@@ -474,7 +467,6 @@ void describe(JsonObject dst)
     dst["slotSize"] = begun ? platform.slotBytes() : 0;
     dst["running"] = begun ? platform.runningLabel() : "";
     dst["chip"] = CONFIG_IDF_TARGET;
-    dst["board"] = boardName();
 }
 }
 }

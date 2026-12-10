@@ -3,6 +3,7 @@
 #include <Gateway/EspNow/espBroker.h>
 #include <Gateway/EspNow/espDeviceManager.h>
 #include <Network/EspNow/NightMareEspNow/Auth.h>
+#include <Network/EspNow/NightMareEspNow/Radio.h>
 #include <Gateway/EspNow/Reassembly.h>
 #include <Gateway/Broker/Topic.h>
 #include <Gateway/GatewayStats.h>
@@ -45,6 +46,7 @@ using NightMare::Frame;
 using NightMare::FrameCheck;
 using NightMare::FrameType;
 namespace Auth = NightMare::EspNowAuth;
+namespace Radio = NightMare::EspNowRadio;
 
 static const uint8_t BROADCAST_MAC[MacAddress::Length] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 // Copied in by espBroker_init(); the caller's buffer may go away after that.
@@ -223,6 +225,10 @@ static bool sendRawFrame(const uint8_t *mac, const Frame &frame)
 {
     if (frame.header.length > NightMare::MaxFrameDataSize)
         return false;
+
+    // One frame in flight on the radio, whether the gateway or the client side
+    // sends it, so the completion below is ours.
+    Radio::SendScope scope(Radio::Role::Gateway);
 
     // Clear any stale completion left behind by a previous timeout.
     xSemaphoreTake(s_sendDone, 0);
@@ -686,38 +692,18 @@ bool espBroker_init(const uint8_t *psk, size_t pskLength)
     ops.remove = peerRemove;
     s_devices.setPeerOps(ops);
 
-    // Modem sleep parks the radio between beacons and drops ESP-NOW traffic.
-    esp_wifi_set_ps(WIFI_PS_NONE);
-
-    const esp_err_t err = esp_now_init();
-    if (err != ESP_OK)
-    {
-        LOG_ERROR(TAG, "esp_now_init failed: %s", esp_err_to_name(err));
-        return false;
-    }
-
     // The namespace's own PMK, not Espressif's default; every node of the
-    // namespace derives the same one. Radio-global, so set once, here, before
-    // any encrypted peer exists.
+    // namespace derives the same one. The radio layer starts ESP-NOW (power
+    // save off, PMK, broadcast peer) unless the client side already did.
     uint8_t pmk[Auth::PmkSize];
-    const bool pmkOk = Auth::networkPmk(s_psk, s_pskLength, s_nsId, s_nsIdLength, pmk) &&
-                       esp_now_set_pmk(pmk) == ESP_OK;
+    const bool pmkOk = Auth::networkPmk(s_psk, s_pskLength, s_nsId, s_nsIdLength, pmk);
+    const bool attached = pmkOk && Radio::attach(Radio::Role::Gateway, pmk, recv_cb, send_cb);
     Auth::wipe(pmk, sizeof(pmk));
-    if (!pmkOk)
+    if (!attached)
     {
-        LOG_ERROR(TAG, "Could not set the ESP-NOW PMK");
-        esp_now_deinit();
+        LOG_ERROR(TAG, pmkOk ? "ESP-NOW could not start" : "Could not derive the ESP-NOW PMK");
         return false;
     }
-
-    ESP_ERROR_CHECK(esp_now_register_recv_cb(recv_cb));
-    ESP_ERROR_CHECK(esp_now_register_send_cb(send_cb));
-
-    esp_now_peer_info_t broadcastPeer = {};
-    memcpy(broadcastPeer.peer_addr, BROADCAST_MAC, sizeof(broadcastPeer.peer_addr));
-    broadcastPeer.ifidx = WIFI_IF_STA;
-    broadcastPeer.encrypt = false;
-    esp_now_add_peer(&broadcastPeer);
 
     esp_wifi_get_mac(WIFI_IF_STA, s_ownMac.bytes);
     LOG_DEBUG(TAG, "ESP-NOW up on %s (protocol %u, namespace '%s', heartbeat %u ms)", s_ownMac.toString().c_str(),
@@ -860,9 +846,10 @@ void espBroker_shutdown(void)
                      (unsigned)device->cid());
     }
 
-    esp_now_unregister_recv_cb();
-    esp_now_unregister_send_cb();
-    esp_now_deinit(); // drops every peer, so no per-session peer cleanup is needed
+    // Deinit drops every peer when the gateway was the radio's only user. If
+    // the client side keeps ESP-NOW up, our peers are removed one by one.
+    if (Radio::detach(Radio::Role::Gateway))
+        s_devices.removeAllPeers();
 
     xQueueReset(s_rxQueue);
     for (uint8_t i = 0; i < s_devices.getDeviceCount(); i++)

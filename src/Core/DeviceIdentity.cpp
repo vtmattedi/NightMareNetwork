@@ -18,7 +18,9 @@ namespace
 // "<oldName>/<flags>". The separator is safe because '/' never appears in a
 // device name, and one record is all v1 allows.
 constexpr uint8_t AllCleanupFlags = CLEANUP_RESOURCES | CLEANUP_STATUS | CLEANUP_DOCUMENTS;
-constexpr char AddressModel[] = "2";
+// "2": address and label split. "3": the address is the full MAC (ESP-NM-...).
+constexpr char SplitModel[] = "2";
+constexpr char AddressModel[] = "3";
 
 bool applyTimezone(const std::string &timezone)
 {
@@ -83,8 +85,13 @@ bool DeviceIdentity::begin()
              static_cast<unsigned long>(mac & 0xFFFFFFFFUL));
     deviceId_ = id;
 
-    // Keep the existing default prefix and persisted key for existing devices.
-    const std::string defaultName = std::string("Esp32-nm-") + NightMare::Text::hex(static_cast<uint32_t>(mac));
+    // The whole MAC, in the order it is printed: two boards from one batch can
+    // share the low 32 bits, which is all the old Esp32-nm-<hex> address used.
+    char address[20];
+    snprintf(address, sizeof(address), "ESP-NM-%02X%02X%02X%02X%02X%02X", macBytes[0], macBytes[1], macBytes[2],
+             macBytes[3], macBytes[4], macBytes[5]);
+    const std::string defaultName = address;
+    const std::string legacyName = std::string("Esp32-nm-") + NightMare::Text::hex(static_cast<uint32_t>(mac));
     hardwareSignature_ = defaultName;
     std::string storedName = defaultName;
     const std::string configuredTimezone = std::string(NM_TIMEZONE);
@@ -101,7 +108,7 @@ bool DeviceIdentity::begin()
         const std::string storedLabel =
             PersistentSettings.get(NightMare::PersistentKey::DeviceLabel, std::string());
         label_ = validLabel(storedLabel) ? storedLabel : std::string();
-        migrateToAddressModel(defaultName, storedName);
+        migrateToAddressModel(defaultName, legacyName, storedName);
     }
 #endif
     deviceName_ = validDeviceName(storedName) ? storedName : defaultName;
@@ -126,28 +133,36 @@ bool DeviceIdentity::begin()
     return true;
 }
 
-// Before the address/label split the stored name was both the topic root and
-// what people read. Once per board: that name becomes the label, the address
-// goes back to the hardware signature, and the old root is cleaned up like an
-// adoption's (status, Resource states and manifests, framework documents).
-void DeviceIdentity::migrateToAddressModel(const std::string &defaultName, std::string &storedName)
+// Once per board, each step only if the board has not been through it:
+// - Before the address/label split the stored name was both the topic root and
+//   what people read. That name becomes the label and the address goes back to
+//   the hardware signature.
+// - A board still on its old Esp32-nm-<low 32 bits> address moves to the full
+//   MAC one. An address that came from ADOPT is kept.
+// Either way the old root is cleaned up like an adoption's (status, Resource
+// states and manifests, framework documents).
+void DeviceIdentity::migrateToAddressModel(const std::string &defaultName, const std::string &legacyName,
+                                           std::string &storedName)
 {
 #if NM_ENABLE_SETTINGS
-    if (PersistentSettings.get(NightMare::PersistentKey::IdentityModel, std::string()) == AddressModel)
+    const std::string model = PersistentSettings.get(NightMare::PersistentKey::IdentityModel, std::string());
+    if (model == AddressModel)
         return;
-    if (validDeviceName(storedName) && storedName != defaultName)
+    if (storedName == legacyName)
+    {
+        scheduleMigrationCleanup(storedName);
+        LOG("ID", "Address model: %s is now %s", storedName.c_str(), defaultName.c_str());
+        storedName = defaultName;
+        PersistentSettings.set(NightMare::PersistentKey::DeviceName, defaultName);
+    }
+    else if (model != SplitModel && validDeviceName(storedName) && storedName != defaultName)
     {
         if (label_.empty() && validLabel(storedName))
         {
             label_ = storedName;
             PersistentSettings.set(NightMare::PersistentKey::DeviceLabel, label_);
         }
-        if (!PersistentSettings.exists(NightMare::PersistentKey::PendingIdentityCleanup))
-            PersistentSettings.set(NightMare::PersistentKey::PendingIdentityCleanup,
-                                   storedName + "/" + std::to_string(AllCleanupFlags));
-        else
-            LOG_WARNING("ID", "Identity cleanup already pending; '%s' is not cleaned up",
-                        storedName.c_str());
+        scheduleMigrationCleanup(storedName);
         LOG("ID", "Address model: '%s' is now the label, the address is %s",
             storedName.c_str(), defaultName.c_str());
         storedName = defaultName;
@@ -156,7 +171,21 @@ void DeviceIdentity::migrateToAddressModel(const std::string &defaultName, std::
     PersistentSettings.set(NightMare::PersistentKey::IdentityModel, AddressModel);
 #else
     (void)defaultName;
+    (void)legacyName;
     (void)storedName;
+#endif
+}
+
+void DeviceIdentity::scheduleMigrationCleanup(const std::string &oldName)
+{
+#if NM_ENABLE_SETTINGS
+    if (!PersistentSettings.exists(NightMare::PersistentKey::PendingIdentityCleanup))
+        PersistentSettings.set(NightMare::PersistentKey::PendingIdentityCleanup,
+                               oldName + "/" + std::to_string(AllCleanupFlags));
+    else
+        LOG_WARNING("ID", "Identity cleanup already pending; '%s' is not cleaned up", oldName.c_str());
+#else
+    (void)oldName;
 #endif
 }
 

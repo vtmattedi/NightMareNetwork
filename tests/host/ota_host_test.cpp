@@ -92,7 +92,7 @@ struct Fake : Platform
 {
     uint32_t now = 100000;
     int64_t clock = 1800000000; // 0 = not set
-    std::string chipName = "esp32", boardName = "ESP32 DevKitC", version = "1.1.0+3.g9f00aa1";
+    std::string chipName = "esp32", version = "1.1.0+3.g9f00aa1";
     std::string runSlot = "ota_0", nextSlot = "ota_1";
     uint16_t chipIdValue = 0;
     bool slots = true;
@@ -119,7 +119,6 @@ struct Fake : Platform
     uint32_t nowMs() override { return now; }
     int64_t epoch() override { return clock; }
     const char *chip() override { return chipName.c_str(); }
-    const char *board() override { return boardName.c_str(); }
     uint16_t chipId() override { return chipIdValue; }
     const char *runningVersion() override { return version.c_str(); }
     const char *runningSlot() override { return runSlot.c_str(); }
@@ -623,7 +622,8 @@ static void testStartErrors()
     const Case cases[] = {
         {MANIFEST_GOOD, "", "ready"},
         {MANIFEST_WRONG_CHIP, "", "error wrong_chip"},
-        {MANIFEST_WRONG_BOARD, "", "error wrong_board"},
+        // Only the chip is checked: an image labelled for another board on this chip installs.
+        {MANIFEST_OTHER_BOARD, "", "ready"},
         {MANIFEST_OLDER, "", "error older_version"},
         {MANIFEST_OLDER, "downgrade", "ready"},
         {MANIFEST_OLDER, "dirty", "error older_version"}, // the other flag does not lift it

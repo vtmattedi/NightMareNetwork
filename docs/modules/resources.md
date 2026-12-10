@@ -118,22 +118,52 @@ the hardware driver and its `ManagedSensor<float>` rather than making
 `main.cpp` a registry of every application capability. Cross-module
 orchestration still belongs above the individual modules.
 
-## Naming related declarations
+## Naming: groups span declarations
 
-When related Resources naturally belong to one subsystem, prefer names such as
-`<group>:<value>` or `<group>:<subgroup>:<value>`:
+A name is a path of segments joined by `:`. Its first segments name the
+**group**, the subsystem it belongs to; the last segment names the value. A
+group spans every kind of declaration: Resources, Configs, and anything later
+kinds name. One subsystem uses one prefix for all of them, never a second
+spelling for its settings.
+
+The rule:
+
+1. Give every declaration of a subsystem the subsystem's prefix:
+   `<group>:<value>` or `<group>:<subgroup>:<value>`.
+2. A Config that tunes one Resource is named under that Resource:
+   `<resource name>:<setting>`.
+3. A Config that tunes the whole group, not one Resource, sits directly in the
+   group: `<group>:<setting>`.
 
 ```text
-led_strip:state
-led_strip:brightness
-led_strip:colour
-climate:bedroom:target_temperature
+acoustic:fan                      Resource   (fan detected)
+acoustic:fan:mid_threshold_db     Config     tunes acoustic:fan
+acoustic:fan:require_both         Config     tunes acoustic:fan
+acoustic:beep                     Resource   (beep event)
+acoustic:beep:min_hz              Config     tunes acoustic:beep
+acoustic:median_ms                Config     tunes the acoustic group
+led_strip:state                   Resource
+led_strip:brightness              Resource
+led_strip:state:fade_ms           Config     tunes led_strip:state
 ```
 
-This convention is not enforced. `:` remains an ordinary valid name character
-and has no runtime or protocol meaning. The convention only gives backend and
-tooling a stable hint for future grouping and relationship inference; flat
-Resource names remain valid.
+The backend reads the link from the names alone. A Config belongs to the
+Resource whose name, followed by `:`, starts the Config's name; with more than
+one match, the longest wins. A Config that matches no Resource belongs to its
+group, the name without its last segment. The device page links each Resource
+to its Configs and each Config back to its Resource this way.
+
+So name the Resource for what it is, not for its reading. `acoustic:fan` with
+a boolean value reads as "fan detected". `acoustic:fan_detected` would leave its
+settings at `acoustic:fan_detected:mid_threshold_db`, or orphan them under a
+second spelling (`acoustic:fan:...`).
+
+The firmware does not enforce the rule. `:` is an ordinary name character
+with no runtime or protocol meaning, and flat names stay valid; they are
+neither grouped nor linked. Renaming a declaration is a breaking change: a
+Resource's topics, retained state and backend history follow its name, and a
+Config's saved value is stored under its name, so a renamed Config starts again
+from its firmware default.
 
 ## Why declare before `startNightMareESP()`
 

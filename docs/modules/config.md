@@ -180,21 +180,23 @@ global handler with the original payload, then calls that Config's typed
 afterward commits the runtime value. Decode, handler, or persistence failure
 leaves the current runtime value unchanged and reports an error.
 
-## Naming related declarations
+## Naming
 
-When related values naturally belong to one subsystem, prefer names such as
-`<group>:<value>` or `<group>:<subgroup>:<value>`:
+Configs follow the same naming rule as Resources (see
+[Naming: groups span declarations](resources.md#naming-groups-span-declarations)):
+one group prefix spans a subsystem's Resources and Configs, and a Config that
+tunes one Resource is named under it.
 
 ```text
-led_strip:colour
-led_strip:brightness
-climate:bedroom:target_temperature
-climate:bedroom:fan_speed
+acoustic:fan                      Resource
+acoustic:fan:mid_threshold_db     Config that tunes acoustic:fan
+acoustic:median_ms                Config that tunes the acoustic group
 ```
 
-This is only a convention. NightMare does not enforce it or interpret `:` as a
-protocol delimiter. It gives backend tools a stable hint for future visual
-grouping and relationship inference; existing flat names remain valid.
+The backend links a Config to its Resource by name alone, so a Config with its
+own spelling of the group (`fan:threshold` beside the Resource `acoustic:fan`)
+shows unlinked. Renaming a Config drops its saved value: storage is keyed by
+name, so the renamed Config starts from its firmware default.
 
 ## Manifest
 

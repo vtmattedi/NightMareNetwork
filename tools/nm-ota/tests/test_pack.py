@@ -19,7 +19,7 @@ def test_describe_tag_commits_and_dirty(project):
     assert v.startswith("1.2.0+1.g") and order == (1, 2, 0, 1) and not dirty
     (d / "x.txt").write_text("changed")
     v, order, dirty = gitver.describe_project(d)
-    assert v.endswith(".dirty") and dirty and order == (1, 2, 0, 1)
+    assert ".dirty." in v and dirty and order == (1, 2, 0, 1)
     git("tag", "v1.3.0")
     git("commit", "-q", "-am", "three")
     git("tag", "v1.4.0")
@@ -50,7 +50,7 @@ def test_board_option_and_missing_board(project, signing):
     (d / "platformio.ini").write_text("[env:esp32dev]\nboard = esp32dev\n")
     lines = []
     m, *_ = packer.pack(fw, log=lines.append)
-    assert m.board == "unknown" and any("custom_nm_board" in l for l in lines)
+    assert m.board == "esp32" and not any("board" in l for l in lines)   # the label defaults to the chip, quietly
 
 
 def test_common_env_section_and_interpolation(project, signing):

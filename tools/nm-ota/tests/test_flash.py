@@ -57,7 +57,7 @@ def test_flash_end_to_end(profile, receivers, firmware, capsys):
     assert r.state == "probation"
     expected = firmware.read_bytes()
     assert bytes(r.buf) == expected
-    assert r.running.startswith("1.2.0+1.g")
+    assert r.pending.startswith("1.2.0+1.g")          # on probation: pending until confirmed
     assert "probation" in out
     assert r.frames_ok == -(-len(expected) // r.chunk)
     # confirm, then watch sees the resting state
@@ -100,7 +100,6 @@ def test_cancel_and_busy(profile, receivers, firmware, capsys):
 
 
 @pytest.mark.parametrize("kwargs,args,code_word", [
-    (dict(board="Another Board"), [], "wrong_board"),
     (dict(chip="esp32s3"), [], "wrong_chip"),
     (dict(running="1.9.0+0.gaaaaaaa"), [], "older_version"),
     (dict(slot_size=1000), [], "too_big"),
@@ -126,7 +125,15 @@ def test_dirty_needs_flag(profile, receivers, project, capsys):
     code, _, err = run(["flash", "kitchen", str(fw)], capsys)
     assert code == 1 and "--allow-dirty" in err and r.state == "idle"     # refused before sending
     assert run(["flash", "kitchen", str(fw), "--stage", "--allow-dirty"], capsys)[0] == 0
-    assert r.manifest.dirty and r.manifest.version.endswith(".dirty")
+    assert r.manifest.dirty and ".dirty." in r.manifest.version
+
+
+def test_bench_sends_a_dirty_older_image(profile, receivers, project, capsys):
+    d, fw, git = project
+    r = receivers(running="1.9.0+0.gaaaaaaa")
+    (d / "x.txt").write_text("uncommitted")
+    assert run(["flash", "kitchen", str(fw), "--stage", "--bench"], capsys)[0] == 0
+    assert r.state == "received" and "downgrade" in r.flags and "dirty" in r.flags
 
 
 def test_hash_mismatch_reported(profile, receivers, firmware, capsys):

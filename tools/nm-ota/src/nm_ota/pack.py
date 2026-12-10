@@ -2,12 +2,12 @@
 import configparser
 from pathlib import Path
 
-from . import gitver, image, keys
+from . import gitver, image, keys, stamp
 from . import manifest as mf
 from . import nmfw
 from .errors import NmOtaError
 
-BOARD_KEY = "custom_nm_board"   # platformio.ini option naming the hardware profile's assembly model
+BOARD_KEY = "custom_nm_board"   # platformio.ini option: a readable label for the image (not checked)
 
 
 def find_project(firmware, project_dir=None):
@@ -73,14 +73,13 @@ def pack(firmware, project_dir=None, env=None, chip=None, board=None, key_id=Non
         log("warning: --chip %s differs from the image header (%s); the board checks the header" % (chip, header_chip))
     chip = chip or header_chip
 
-    board = board or project_setting(project, BOARD_KEY, env)
-    if not board:
-        # A board with no hardware profile (a fresh NightMare base) reports its model as "unknown", and
-        # that is what such a board accepts. A project that has a profile says so once, next to it.
-        board = "unknown"
-        log("warning: no hardware model: pass --board or set `%s = <assembly model>` in %s; packing for "
-            "boards that report \"unknown\" (no hardware profile)" % (BOARD_KEY, project / "platformio.ini"))
+    # The image targets the chip only (docs: "Target: the chip"). `board` is a label for people; no
+    # receiver or sender compares it. Firmware before 2026-12-08 still matched it exactly, so --board is
+    # how to reach such a board once.
+    board = board or project_setting(project, BOARD_KEY, env) or chip
 
+    # A stamped build says what it compiled in; describing the tree again could differ by now.
+    version = version or stamp.read(fw.parent)
     if version:
         ver, order, dirty = gitver.parse_version(version)
     else:

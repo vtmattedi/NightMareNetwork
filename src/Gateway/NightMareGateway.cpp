@@ -4,6 +4,7 @@
 #include <Gateway/EspMqtt/espMqtt.h>
 #endif
 #include <Gateway/EspNow/espBroker.h>
+#include <Gateway/Uplink/GatewayUplink.h>
 #include <Gateway/Broker/Message.h>
 #include <Core/Time.h>
 #include <Gateway/GatewayStats.h>
@@ -45,9 +46,11 @@ static std::atomic<bool> s_initialized{false};
 static NightMareGatewayState s_state = NightMareGatewayState::WaitForWifiStack;
 static void (*s_onLinkChange)(NightMareGatewayLink link) = nullptr;
 
-static QueueHandle_t s_inbound = NULL; // NightMare::Message* from the MQTT task
+static QueueHandle_t s_inbound = NULL; // NightMare::Message* from the uplink's task
 static NightMare::MessageVault s_vault;
-static bool s_mqttStarted = false;
+// The link toward the rest of the network (today the MQTT client), or none.
+static const GatewayUplink *s_uplink = nullptr;
+static bool s_uplinkStarted = false;
 static std::string s_lastPublishedClients;
 static std::string s_lastPublishedNetwork;
 // Set when something cleared our own retained status or network topic on the
@@ -132,11 +135,12 @@ static bool localUp()
 
 static bool remoteUp()
 {
-#if NM_GATEWAY_MQTT
-    return mqtt_is_connected();
-#else
-    return false;
-#endif
+    return s_uplink != nullptr && s_uplink->connected();
+}
+
+bool NightMareGateway_uplinkConnected()
+{
+    return remoteUp();
 }
 
 static bool sendLocal(const NightMare::Message &message, const NightMare::Device *except = nullptr)
@@ -153,15 +157,10 @@ static bool sendLocal(const NightMare::Message &message, const NightMare::Device
 
 static bool sendRemote(const NightMare::Message &message)
 {
-#if NM_GATEWAY_MQTT
-    if (!mqtt_is_connected() || !mqtt_publish(message))
+    if (!remoteUp() || !s_uplink->publish(message))
         return false;
     gwCount(g_gatewayStats.msgsToRemote);
     return true;
-#else
-    (void)message;
-    return false;
-#endif
 }
 
 static void snapshotDevices(std::vector<EspBrokerDeviceInfo> &devices)
@@ -191,15 +190,13 @@ static NightMare::Message retainedMessage(const std::string &topic, const std::s
     return message;
 }
 
-#if NM_GATEWAY_MQTT
-bool mqtt_prepare_session(esp_mqtt_client_handle_t client)
+bool GatewayUplink_prepareSession(bool (*publishNow)(const NightMare::Message &message))
 {
     std::vector<NightMare::RetainedEntry> retained;
     s_vault.snapshot(retained);
     for (const NightMare::RetainedEntry &entry : retained)
     {
-        if (entry.message.direction == NightMare::Direction::LOCAL_TO_REMOTE &&
-            !mqtt_publish_immediate(client, entry.message))
+        if (entry.message.direction == NightMare::Direction::LOCAL_TO_REMOTE && !publishNow(entry.message))
             return false;
     }
 
@@ -208,14 +205,12 @@ bool mqtt_prepare_session(esp_mqtt_client_handle_t client)
     const NightMare::Message status = retainedMessage(GatewayState::statusTopic(), GatewayState::statusJson(true));
     const NightMare::Message network = retainedMessage(GatewayState::networkTopic(), GatewayState::networkJson(true));
     const NightMare::Message clients = retainedMessage(GatewayState::clientsTopic(), GatewayState::clientsJson(devices));
-    if (!mqtt_publish_immediate(client, status) || !mqtt_publish_immediate(client, network) ||
-        !mqtt_publish_immediate(client, clients))
+    if (!publishNow(status) || !publishNow(network) || !publishNow(clients))
         return false;
     s_lastPublishedNetwork.assign(network.payload.begin(), network.payload.end());
     s_lastPublishedClients.assign(clients.payload.begin(), clients.payload.end());
     return true;
 }
-#endif
 
 bool publishToAll(const NightMare::Message &message)
 {
@@ -469,10 +464,9 @@ void espBroker_onSubscribe(const NightMare::Device *device, const std::string &f
 }
 #endif
 
-#if NM_GATEWAY_MQTT
-// Runs in the esp-mqtt task, so hand the message to the gateway tick instead of
+// Runs in the uplink's task, so hand the message to the gateway tick instead of
 // touching the device table from here.
-void mqtt_onMessage(NightMare::Message message)
+void GatewayUplink_deliver(NightMare::Message message)
 {
     if (s_inbound == NULL)
         return;
@@ -490,7 +484,6 @@ void mqtt_onMessage(NightMare::Message message)
     }
     NightMareGateway_wake(); // drain now, not at the next tick
 }
-#endif
 
 static void drainInbound(void)
 {
@@ -522,13 +515,11 @@ static void stopServices(void)
 #if NM_GATEWAY_ESPNOW
     espBroker_shutdown();
 #endif
-#if NM_GATEWAY_MQTT
-    if (s_mqttStarted)
+    if (s_uplink != nullptr && s_uplinkStarted)
     {
-        mqtt_stop();
-        s_mqttStarted = false;
+        s_uplink->stop();
+        s_uplinkStarted = false;
     }
-#endif
     drainInboundDiscarding();
 }
 
@@ -552,18 +543,17 @@ static void reportLink(void)
     s_onLinkChange(link);
 }
 
-#if NM_GATEWAY_MQTT
 #ifndef GATEWAY_REASSERT_INTERVAL_MS
 #define GATEWAY_REASSERT_INTERVAL_MS 60000u
 #endif
 static void publishGatewayProjection()
 {
-    if (!mqtt_is_connected())
+    if (!remoteUp())
         return;
     std::vector<EspBrokerDeviceInfo> devices;
     snapshotDevices(devices);
     const std::string clients = GatewayState::clientsJson(devices);
-    if (clients != s_lastPublishedClients && mqtt_publish(retainedMessage(GatewayState::clientsTopic(), clients)))
+    if (clients != s_lastPublishedClients && s_uplink->publish(retainedMessage(GatewayState::clientsTopic(), clients)))
         s_lastPublishedClients = clients;
     // The broker copy of status/network can vanish without us noticing, so
     // also reassert both periodically.
@@ -573,7 +563,7 @@ static void publishGatewayProjection()
     const bool due = nowMs - s_lastReassertMs >= GATEWAY_REASSERT_INTERVAL_MS;
     if (stale || due)
     {
-        if (mqtt_publish(retainedMessage(GatewayState::statusTopic(), GatewayState::statusJson(true))))
+        if (s_uplink->publish(retainedMessage(GatewayState::statusTopic(), GatewayState::statusJson(true))))
         {
             s_lastReassertMs = nowMs;
             s_projectionStale.store(false, std::memory_order_release);
@@ -581,10 +571,11 @@ static void publishGatewayProjection()
         }
     }
     const std::string network = GatewayState::networkJson(true);
-    if (network != s_lastPublishedNetwork && mqtt_publish(retainedMessage(GatewayState::networkTopic(), network)))
+    if (network != s_lastPublishedNetwork && s_uplink->publish(retainedMessage(GatewayState::networkTopic(), network)))
         s_lastPublishedNetwork = network;
 }
 
+#if NM_GATEWAY_MQTT
 // TLS verifies the broker certificate's validity dates, so connecting before
 // SNTP has set the clock fails (-0x2700, cert not yet valid).
 static bool mqttClockReady()
@@ -592,6 +583,17 @@ static bool mqttClockReady()
     return !s_mqttTls || NightMare::Time::valid();
 }
 #endif // NM_GATEWAY_MQTT
+
+// What the uplink needs before it starts: MQTT needs an IP address, and with
+// TLS a valid clock.
+static bool uplinkReady()
+{
+#if NM_GATEWAY_MQTT
+    return ipReady() && mqttClockReady();
+#else
+    return false;
+#endif
+}
 
 #if NM_GATEWAY_ESPNOW
 static void startEspNow()
@@ -665,22 +667,18 @@ static void gatewayStep()
         break;
 
     case NightMareGatewayState::Running:
-#if NM_GATEWAY_MQTT
-        if (s_mqttEnabled && !s_mqttStarted && ipReady() && mqttClockReady())
+        if (s_uplink != nullptr && !s_uplinkStarted && uplinkReady())
         {
-            LOG_DEBUG(TAG, "Network up, starting MQTT");
-            mqtt_init();
-            s_mqttStarted = true;
+            LOG_DEBUG(TAG, "Network up, starting the %s uplink", s_uplink->name);
+            s_uplink->start();
+            s_uplinkStarted = true;
         }
-#endif
 #if NM_GATEWAY_ESPNOW
         if (s_espnowEnabled)
             serviceEspNow();
 #endif
         drainInbound();
-#if NM_GATEWAY_MQTT
         publishGatewayProjection();
-#endif
         break;
 
     case NightMareGatewayState::Stopped:
@@ -857,6 +855,7 @@ bool NightMareGateway_init(const NightMareGatewayConfig &config)
     {
         s_mqttTls = config.mqttConfig.tls;
         mqtt_configure(config.mqttConfig);
+        s_uplink = &mqtt_uplink();
     }
 #endif
     if (s_espnowEnabled)

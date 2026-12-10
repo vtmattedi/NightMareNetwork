@@ -203,6 +203,10 @@ def cmd_flash(args):
         args.firmware = args.file
         m, wire, binary = _pack_from_args(args)
     eprint("image: " + _describe(m))
+    if args.bench:
+        # A bench push replaces whatever runs, committed or not, newer or not. Same key as a release.
+        args.allow_dirty = args.allow_downgrade = True
+        args.sender = args.sender or sender.default_sender().replace("nm-ota", "bench", 1)
 
     if args.serial:
         at = sender.parse_at(args.at) if args.at else None
@@ -284,7 +288,7 @@ def build_parser():
         p.add_argument("--project-dir", help="firmware project (default: found from the .pio path or cwd)")
         p.add_argument("--env", help="PlatformIO environment (default: from the .pio path)")
         p.add_argument("--chip", help="override the chip read from the image header")
-        p.add_argument("--board", help="hardware profile model (default: custom_nm_board in platformio.ini)")
+        p.add_argument("--board", help="label for the image, not checked (default: custom_nm_board in platformio.ini, else the chip); a board on firmware before 2026-12-08 needs its exact /info ota.board model here")
         p.add_argument("--key-id", help="signing key (default: the only one)")
         p.add_argument("--lib", help="NightMareNetwork version string (default: detected)")
         p.add_argument("--lib-dir", help="NightMareNetwork checkout to `git describe`")
@@ -319,6 +323,8 @@ def build_parser():
     p.add_argument("--at", help="schedule the commit: epoch, +10m, or 2026-12-01T03:00 (local)")
     p.add_argument("--allow-downgrade", action="store_true")
     p.add_argument("--allow-dirty", action="store_true")
+    p.add_argument("--bench", action="store_true",
+                   help="bench push: allow a dirty or older image and send as bench@<host>")
     p.add_argument("--sender", help="sender label (default nm-ota@<host>)")
     p.add_argument("--idle-timeout", type=float, default=120.0, help="give up after this many seconds of silence")
     pack_opts(p)

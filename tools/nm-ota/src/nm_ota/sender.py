@@ -161,10 +161,9 @@ def flash(bus, dev, wire, binary, *, sender, allow_downgrade=False, allow_dirty=
                          "--allow-dirty" % m.version, code="dirty_image")
     if dev.ota and dev.ota.get("available") is False:
         raise from_code("unavailable")
-    for what, have, want in (("chip", dev.chip, m.chip), ("board", dev.board, m.board)):
-        if have and have != want:
-            out("warning: the device reports %s %r, the image is for %r; the device will probably refuse it" % (
-                what, have, want))
+    # The image targets a chip, nothing else: refuse here rather than send an image the device refuses.
+    if dev.chip and dev.chip != m.chip:
+        raise NmOtaError("wrong_chip: the device is an %s, the image is for %s" % (dev.chip, m.chip), code="wrong_chip")
 
     q = queue.Queue()
     s_state = bus.subscribe("%s/ota/state" % device, q)
@@ -310,8 +309,10 @@ def _await_boot(q, sid, version, timeout):
         if doc.get("state") == "rolled_back":
             raise NmOtaError("the board rolled back (reason: %s)" % boot.get("reason", "unknown"),
                              code="self_test_failed", exit_code=3)
-        if doc.get("state") in ("probation", "confirmed") and (boot.get("running") == version
-                                                               or doc.get("version") == version):
+        # On probation the new image is boot.pending (running still names the last confirmed one until
+        # the board confirms); once confirmed it is boot.running.
+        if doc.get("state") in ("probation", "confirmed") and version in (
+                boot.get("running"), boot.get("pending"), doc.get("version")):
             return doc
 
 
