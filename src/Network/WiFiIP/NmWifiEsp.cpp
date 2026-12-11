@@ -541,21 +541,50 @@ NightMare::WiFiInfo WiFi_info()
     }
     if (info.state == NightMare::WiFiState::STOPPED || !WiFiRadio_running())
         return info;
-    int8_t power = 0;
-    if (esp_wifi_get_max_tx_power(&power) == ESP_OK)
-        info.txPowerDbm = static_cast<float>(power) / 4.0f;
-    wifi_ap_record_t record = {};
-    if (info.state == NightMare::WiFiState::CONNECTED &&
-        esp_wifi_sta_get_ap_info(&record) == ESP_OK)
+    // The radio can sit behind a co-processor (ESP-Hosted), where each of these
+    // calls is a synchronous request that cannot overlap another one: two tasks
+    // asking at once can get each other's answer, an empty access-point record
+    // that the driver then copies from a null pointer. So one task asks at a
+    // time, and an answer under a second old is shared instead of asked again.
+    static SemaphoreHandle_t radioQueryMutex = xSemaphoreCreateMutex();
+    static uint32_t queriedAtMs = 0;
+    static bool queried = false, haveAp = false;
+    static float cachedPowerDbm = 0.0f;
+    static int8_t cachedRssi = 0;
+    static uint8_t cachedChannel = 0;
+    static char cachedBssid[18] = {};
+    constexpr uint32_t RadioQueryCacheMs = 1000;
+    if (radioQueryMutex == nullptr)
+        return info;
+    xSemaphoreTake(radioQueryMutex, portMAX_DELAY);
+    const uint32_t now = nowMs();
+    if (!queried || now - queriedAtMs >= RadioQueryCacheMs)
     {
-        info.rssi = record.rssi;
-        info.channel = record.primary;
-        char bssid[18] = {};
-        snprintf(bssid, sizeof(bssid), "%02x:%02x:%02x:%02x:%02x:%02x",
-                 record.bssid[0], record.bssid[1], record.bssid[2],
-                 record.bssid[3], record.bssid[4], record.bssid[5]);
-        info.bssid = bssid;
+        int8_t power = 0;
+        cachedPowerDbm = esp_wifi_get_max_tx_power(&power) == ESP_OK ? static_cast<float>(power) / 4.0f : 0.0f;
+        wifi_ap_record_t record = {};
+        haveAp = info.state == NightMare::WiFiState::CONNECTED &&
+                 esp_wifi_sta_get_ap_info(&record) == ESP_OK;
+        if (haveAp)
+        {
+            cachedRssi = record.rssi;
+            cachedChannel = record.primary;
+            snprintf(cachedBssid, sizeof(cachedBssid), "%02x:%02x:%02x:%02x:%02x:%02x",
+                     record.bssid[0], record.bssid[1], record.bssid[2],
+                     record.bssid[3], record.bssid[4], record.bssid[5]);
+        }
+        queried = true;
+        queriedAtMs = nowMs();
     }
+    if (cachedPowerDbm != 0.0f)
+        info.txPowerDbm = cachedPowerDbm;
+    if (haveAp && info.state == NightMare::WiFiState::CONNECTED)
+    {
+        info.rssi = cachedRssi;
+        info.channel = cachedChannel;
+        info.bssid = cachedBssid;
+    }
+    xSemaphoreGive(radioQueryMutex);
     return info;
 }
 
