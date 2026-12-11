@@ -5,7 +5,8 @@
 
 The key is read from NM_ESPNOW_PSK in the header and is never printed. All test
 topics are under ESP-NM-TCPTEST000001/test/, and retained test messages are
-cleared at the end. Uses at most 3 sessions at once. Exit code 0 means all passed.
+cleared after the check that made them, whether it passed or not. Uses at most
+3 sessions at once. Exit code 0 means all passed.
 """
 from __future__ import annotations
 
@@ -117,19 +118,26 @@ class Run:
         except p.LinkError as error:
             raise Failed(f"the gateway no longer serves a new client: {error}") from None
 
-    def cleanup(self) -> str:
+    def cleanup(self, attempts: int = 1) -> str:
+        """Clears retained test messages. What cannot be cleared is kept for the next call."""
         if not self.retained:
             return ""
-        try:
-            peer = self.peer()
-            for topic in self.retained:
-                peer.publish(topic, b"", retain=True)
-            peer.client.ping()
-            return f"cleared {len(self.retained)} retained test topic(s)"
-        except p.LinkError as error:
-            return f"WARNING: could not clear retained topics {sorted(self.retained)}: {error}"
-        finally:
-            self.close_peers()
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(3)
+            try:
+                peer = self.peer()
+                for topic in self.retained:
+                    peer.publish(topic, b"", retain=True)
+                peer.client.ping()
+                count = len(self.retained)
+                self.retained.clear()
+                return f"cleared {count} retained test topic(s)"
+            except (p.LinkError, OSError) as error:
+                problem = error
+            finally:
+                self.close_peers()
+        return f"WARNING: could not clear retained topics {sorted(self.retained)}: {problem}"
 
 
 def wait_closed(sock: socket.socket, timeout: float) -> tuple[float, bytes]:
@@ -190,7 +198,30 @@ def check_wrong_key(run: Run) -> str:
         wait_closed(sock, CLOSE_WITHIN)
     finally:
         sock.close()
-    return "ERROR AUTH_FAILED, then closed"
+    check_wrong_namespace(run)
+    return "wrong key and wrong nsTag each got ERROR AUTH_FAILED, then closed"
+
+
+def check_wrong_namespace(run: Run) -> None:
+    """The right key with another namespace's nsTag. The refusal may follow CONNECT or AUTH."""
+    if not run.namespace:
+        return
+    version = p.version_byte(run.namespace)
+    client_id, nonce = test_id(), os.urandom(8)
+    tag = bytes(b ^ 0xFF for b in p.ns_tag(run.namespace))
+    sock = run.raw()
+    try:
+        sock.sendall(p.encode_plain(p.Frame(p.CONNECT, 1, 0, nonce + bytes(2) + tag + client_id), version))
+        answer = p.read_frame(sock, version, deadline=time.monotonic() + 5)
+        if answer.type == p.CHALLENGE:
+            secrets = p.derive(run.key, run.namespace, client_id, answer.data[8:], nonce, answer.data[:8])
+            sock.sendall(p.encode_plain(p.Frame(p.AUTH, 2, 0, secrets.proof), version))
+            answer = p.read_frame(sock, version, deadline=time.monotonic() + 5)
+        require(answer.type == p.ERROR and answer.data == bytes([p.AUTH_FAILED]),
+                f"wrong nsTag: expected ERROR AUTH_FAILED, got type {answer.type}")
+        wait_closed(sock, CLOSE_WITHIN)
+    finally:
+        sock.close()
 
 
 def check_exchange(run: Run) -> str:
@@ -252,7 +283,27 @@ def check_retained(run: Run) -> str:
     require(got[exact].payload == b"kept one", "replay did not carry the latest payload")
     require(got[other].payload == b"kept two", "replay carried the wrong payload")
     require(all(m.retained for m in got.values()), "replayed messages did not have the retained flag")
-    return "2 messages replayed with the retained flag"
+
+    link = run.authenticated()
+    try:
+        sent = link.send(p.SUBSCRIBE, run.topic("retained/+").encode())
+        first = link.receive(time.monotonic() + ARRIVAL)
+        require(first.type == p.ACK and first.message_id == sent,
+                "the ACK did not come before the retained messages")
+        link.send(p.DISCONNECT)
+    finally:
+        link.sock.close()
+
+    a.publish(exact, b"live", retain=True)
+    require(not b.expect(exact, b"live").retained, "a live message had the retained flag set")
+    a.publish(exact, b"", retain=True)
+    a.client.ping()
+    b.client.disconnect()
+    c = run.peer()
+    c.subscribe(run.topic("retained/+"))
+    c.expect(other, b"kept two")
+    c.expect_nothing(exact, "an empty retained publish did not remove the retained message")
+    return "ACK first, flag set on replay and clear on live, empty payload removes"
 
 
 def check_ping(run: Run) -> str:
@@ -291,13 +342,30 @@ def check_burst(run: Run) -> str:
 
 def check_largest(run: Run) -> str:
     a, b = run.peer(), run.peer()
-    topic = run.topic("large")
-    b.subscribe(topic)
+    limit = p.topic_limit(run.namespace)
+    topic = run.topic("large/").ljust(limit, "x")
+    b.subscribe(run.topic("large/+"))
     payload = os.urandom(p.MAX_DATA - 2 - len(topic))
     a.publish(topic, payload)
     b.expect(topic, payload)
-    a.client.ping()
-    return f"{p.MAX_DATA} bytes of data arrived intact"
+    a.client.disconnect()
+
+    # One byte more no longer fits with the prefix: dropped, and the session lives on.
+    link = run.authenticated()
+    try:
+        link.send(p.MESSAGE, p.message_data(topic + "x", b"too long", False))
+        ping = link.send(p.PING)
+        while True:
+            frame = link.receive(time.monotonic() + ARRIVAL)
+            if frame.type == p.PONG and frame.message_id == ping:
+                break
+            require(frame.type == p.ERROR and frame.data == bytes([p.REJECTED]),
+                    "unexpected answer to a topic that is too long")
+        b.expect_nothing(topic + "x", "a topic over 192 bytes with its prefix was delivered")
+        link.send(p.DISCONNECT)
+    finally:
+        link.sock.close()
+    return f"{p.MAX_DATA} bytes on a {limit} byte topic arrived intact; {limit + 1} bytes was dropped"
 
 
 def check_will_on_drop(run: Run) -> str:
@@ -431,14 +499,14 @@ def check_auth_timeout(run: Run) -> str:
 
 CHECKS = [
     ("handshake succeeds", check_handshake),
-    ("wrong key is refused", check_wrong_key),
+    ("wrong key or namespace is refused", check_wrong_key),
     ("ping and pong", check_ping),
     ("two sessions exchange a message", check_exchange),
     ("a message is not sent back to its publisher", check_no_echo),
     ("unsubscribe stops delivery", check_unsubscribe),
     ("retained messages are replayed on subscribe", check_retained),
     ("a burst arrives complete and in order", check_burst),
-    ("the largest message arrives", check_largest),
+    ("the largest message and longest topic arrive", check_largest),
     ("Last Will after a drop without DISCONNECT", check_will_on_drop),
     ("no Last Will after DISCONNECT", check_no_will_on_disconnect),
     ("same clientId replaces the session without its will", check_replacement),
@@ -472,7 +540,7 @@ def main(argv=None) -> int:
             try:
                 detail = check(run)
                 print(f"PASS  {name}: {detail}", flush=True)
-            except (Failed, p.LinkError, OSError) as error:
+            except Exception as error:  # whatever goes wrong, report it and clean up
                 failures += 1
                 print(f"FAIL  {name}: {error}", flush=True)
                 if check is check_handshake:
@@ -480,8 +548,13 @@ def main(argv=None) -> int:
                     break
             finally:
                 run.close_peers()
+                note = run.cleanup()
+                if note:
+                    print(f"      {note}", flush=True)
     finally:
-        note = run.cleanup()
+        # Anything still there: an interrupted check, or a gateway that was briefly gone.
+        run.close_peers()
+        note = run.cleanup(attempts=3)
         if note:
             print(note)
     skipped = len(CHECKS) - performed

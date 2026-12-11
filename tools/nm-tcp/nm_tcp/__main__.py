@@ -65,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
     node = commands.add_parser("node", parents=[link], help="run a test light as an NMNW node")
     node.add_argument("--address", help="node address (default: TCP-NM-<client id>)")
     node.add_argument("--name", default="TCP test light")
-    node.add_argument("--gateway-address", help="the gateway's node address, for via.gateway")
+    node.add_argument("--gateway-address", help="via.gateway, if not ESP-NM-<gateway id>")
     node.add_argument("--id-file", default="nm-node.id", help="where the client id is kept")
 
     gateway = commands.add_parser("gateway", parents=[common], help="run the fake gateway")

@@ -71,8 +71,11 @@ class LightNode:
 
     def status(self, online: bool) -> bytes:
         via = {"transport": "TCP"}
-        if self.gateway_address:
-            via["gateway"] = self.gateway_address
+        gateway = self.gateway_address
+        if not gateway and self.client.gateway_id:  # known once connected
+            gateway = "ESP-NM-" + self.client.gateway_id.hex().upper()
+        if gateway:
+            via["gateway"] = gateway
         document = {"address": self.address, "online": online, "name": self.name, "via": via}
         if online:
             document.update(hardware="python",
@@ -92,8 +95,13 @@ class LightNode:
         text = RESOURCES[name][2](self.values[name])
         self.client.publish(self.topic(f"resource/{name}/state"), text, retain=True)
 
+    def _will(self) -> Will:
+        return Will(self.topic("status"), self.status(False))
+
     def announce(self, *_ignored) -> None:
         """PRES-2: status, then manifest, then every value."""
+        # The will again, now that it can name the gateway we reached.
+        self.client.set_will(self._will())
         with self._lock:
             self.client.publish(self.topic("status"), self.status(True), retain=True)
             self.client.publish(self.topic("manifest/msgpack"), self.manifest(), retain=True)
@@ -134,7 +142,7 @@ class LightNode:
 
     def start(self) -> None:
         self._stop.clear()
-        self.client.set_will(Will(self.topic("status"), self.status(False)))  # PRES-1
+        self.client.set_will(self._will())  # PRES-1
         self.client.on_connect = self.announce
         self.client.subscribe(self.topic("resource/+/set"), self._on_set)
         self.client.subscribe(self.topic("status"), self._on_own_status)

@@ -53,6 +53,8 @@ class NodeOnTheWire(LinkCase):
         self.assertRegex(status["software"]["id"], data["names"]["software_id_pattern"])
         self.assertIn(status["via"]["transport"], data["documents"]["status"]["via_transports"])
         self.assertNotIn("host", status)
+        self.assertEqual(status["via"]["gateway"],
+                         "ESP-NM-" + self.gateway.gateway_id.hex().upper())
 
     def test_manifest_satisfies_the_light_type(self):
         data, types = spec("nmnw.yaml"), spec("types.yaml")
@@ -130,10 +132,17 @@ class NodeOnTheWire(LinkCase):
         self.inbox.assert_quiet()
 
     def test_crash_sends_the_will(self):
+        self.node.client.ping()
         self.node.client.drop()
         message = self.inbox.get()
         self.assertEqual(message.topic, f"{self.node.address}/status")
-        self.assertIs(json.loads(message.payload)["online"], False)
+        status = json.loads(message.payload)
+        self.assertIs(status["online"], False)
+        self.assertTrue(status["via"]["gateway"].startswith("ESP-NM-"))
+
+    def test_gateway_address_can_be_overridden(self):
+        self.node.gateway_address = "Gateway-Prime"
+        self.assertEqual(json.loads(self.node.status(True))["via"]["gateway"], "Gateway-Prime")
 
 
 @unittest.skipUnless(msgpack, "needs msgpack and pyyaml")

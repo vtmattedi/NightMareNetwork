@@ -40,7 +40,8 @@ Every command takes `--namespace` (default `home`, `""` for none), `--port` (def
 of `--key-header <creds.h>`, `--key <text>` or the `NM_TCP_KEY` environment variable. `pub`, `sub`
 and `node` take `--host` (default `127.0.0.1`).
 
-Topics are relative to the namespace: write `demo/hello`, not `nm/home/demo/hello`.
+Topics are relative to the namespace: write `demo/hello`, not `nm/home/demo/hello`. The prefix
+still counts towards the 192 bytes a topic may have, which leaves 184 in `home`.
 
 | Command | Does |
 | --- | --- |
@@ -67,8 +68,8 @@ It keeps its client id in `nm-node.id` (change with `--id-file`), so it is the s
 restart. Its status stays retained on the broker after it stops, as for any node. To remove it,
 publish an empty retained payload to its status, manifest and state topics.
 
-`--gateway-address <name>` fills in `via.gateway`, which places the node under that gateway in the
-tree. The handshake only gives the gateway's MAC, not its node address.
+Its `via.gateway` is `ESP-NM-<gateway id>`, from the handshake, which places it under that gateway
+in the tree. `--gateway-address <name>` overrides it.
 
 ## Check a real gateway
 
@@ -76,13 +77,13 @@ tree. The handshake only gives the gateway's MAC, not its node address.
 python hardware_check.py --host 192.168.1.50 --namespace home --key-header path/to/creds.h
 ```
 
-Prints PASS or FAIL for each behaviour and exits 0 only if all pass: handshake, wrong key, ping,
-exchange between two sessions, no echo to the publisher, unsubscribe, retained replay, a burst in
-order, the largest message, Last Will after a drop, no will after a clean disconnect, session
-replacement, garbage and oversized frames, and the 5 s authentication timeout. It takes about
-20 s, never prints the key, publishes only under `ESP-NM-TCPTEST000001/test/` and clears the
-retained messages it leaves. It opens up to 3 sessions at once, so the gateway needs that many free
-out of its 8.
+Prints PASS or FAIL for each behaviour and exits 0 only if all pass: handshake, wrong key or
+namespace, ping, exchange between two sessions, no echo to the publisher, unsubscribe, retained
+messages, a burst in order, the largest message and longest topic, Last Will after a drop, no will
+after a clean disconnect, session replacement, garbage and oversized frames, and the 5 s
+authentication timeout. It takes about 30 s, never prints the key, publishes only under
+`ESP-NM-TCPTEST000001/test/` and clears the retained messages it makes, also when a check fails.
+It opens up to 3 sessions at once, so the gateway needs that many free out of its 8.
 
 ## From Python
 
@@ -122,11 +123,4 @@ fake gateway. About a minute. Without `msgpack` and `pyyaml` the node tests are 
 ## The fake gateway
 
 It implements the gateway side of the link, with no MQTT uplink and no ESP-NOW. Retained messages
-live in memory. Where the specification does not say what a gateway does, it:
-
-- answers a CONNECT for another namespace with `ERROR AUTH_FAILED`;
-- answers a ninth session with an unencrypted `ERROR REJECTED` in place of CONNACK;
-- answers a refused request with `ERROR` echoing its `messageId`, and keeps the session;
-- answers a wrong `cid` or an unknown frame type with `ERROR`, then closes;
-- forwards live messages with the retained flag clear, and sets it on replay, as MQTT does;
-- removes a retained message when it gets an empty retained payload.
+live in memory.

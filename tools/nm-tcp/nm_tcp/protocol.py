@@ -50,7 +50,8 @@ TAG_SIZE = 16
 MAX_DATA = 8192
 MAX_HANDSHAKE_LENGTH = 64
 MAX_SESSION_LENGTH = HEADER_SIZE + MAX_DATA + TAG_SIZE
-MAX_TOPIC = 192
+MAX_TOPIC = 192  # with the nm/<namespace>/ prefix the gateway adds (TOP-2)
+DEFAULT_ROOT = "nm"
 MAX_SUBSCRIPTIONS = 128
 MAX_SEQUENCE = 2**32
 DEFAULT_HEARTBEAT_MS = 15000
@@ -167,10 +168,15 @@ def parse_message(data: bytes) -> tuple[str, bytes, bool]:
     return topic, bytes(data[2 + length:]), bool(flags & 1)
 
 
-def check_topic(topic: str) -> str:
-    """A topic that can be published: not empty, no wildcards, at most 192 bytes."""
-    if not topic or len(topic.encode()) > MAX_TOPIC:
-        raise ValueError("a topic is 1 to 192 bytes")
+def topic_limit(namespace: str, root: str = DEFAULT_ROOT) -> int:
+    """Longest relative topic: <root>/<namespace>/<topic> must fit in 192 bytes."""
+    return MAX_TOPIC - (len(f"{root}/{namespace}/".encode()) if namespace else 0)
+
+
+def check_topic(topic: str, limit: int = MAX_TOPIC) -> str:
+    """A topic that can be published: not empty, no wildcards, at most `limit` bytes."""
+    if not topic or len(topic.encode()) > limit:
+        raise ValueError(f"a topic here is 1 to {limit} bytes")
     if "+" in topic or "#" in topic or "\0" in topic:
         raise ValueError("a published topic has no wildcards")
     return topic

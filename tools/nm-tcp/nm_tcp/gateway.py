@@ -3,13 +3,6 @@
 It has no uplink and no ESP-NOW. What a real gateway would send upstream is
 appended to `uplink`.
 
-Where the specification is silent, it does this:
-  - a CONNECT for another namespace is answered with ERROR AUTH_FAILED
-  - a ninth session is answered with an unencrypted ERROR REJECTED instead of CONNACK
-  - a refused request gets ERROR echoing its messageId, and the session stays open
-  - a frame with the wrong cid or an unknown type gets ERROR, then the connection closes
-  - live messages are forwarded with the retained flag clear, as an MQTT broker does
-  - an empty retained payload removes the retained message
 """
 from __future__ import annotations
 
@@ -65,9 +58,11 @@ class FakeGateway:
                  gateway_id: Optional[bytes] = None, heartbeat_ms: int = p.DEFAULT_HEARTBEAT_MS,
                  auth_timeout: float = p.AUTH_TIMEOUT, max_sessions: int = 8,
                  max_subscriptions: int = p.MAX_SUBSCRIPTIONS,
-                 nonce_source: Callable[[int], bytes] = os.urandom, first_cid: int = 1):
+                 nonce_source: Callable[[int], bytes] = os.urandom, first_cid: int = 1,
+                 topic_root: str = p.DEFAULT_ROOT):
         self.key = p.check_key(key)
         self.namespace = namespace
+        self.topic_limit = p.topic_limit(namespace, topic_root)
         self.host, self.port = host, port
         self.gateway_id = gateway_id or bytes([0x02]) + os.urandom(5)
         self.heartbeat_ms = heartbeat_ms
@@ -258,13 +253,16 @@ class FakeGateway:
             topic, payload, retained = p.parse_message(frame.data)
             if topic:
                 try:
-                    p.check_topic(topic)
+                    p.check_topic(topic, self.topic_limit)
                 except ValueError:
                     raise reject() from None
             session.will = (topic, payload, retained) if topic else None
             session.send(p.ACK, b"", frame.message_id)
         elif frame.type == p.MESSAGE:
             topic, payload, retained = p.parse_message(frame.data)
+            if len(topic.encode()) > self.topic_limit:
+                log.info("dropped a publish: topic too long with the prefix")
+                return
             try:
                 p.check_topic(topic)
             except ValueError:
@@ -286,7 +284,7 @@ class FakeGateway:
 
     def publish(self, topic: str, payload: bytes, retain: bool = False) -> None:
         """A message arriving from another ingress, such as the uplink."""
-        self._route(p.check_topic(topic), payload, retain, None)
+        self._route(p.check_topic(topic, self.topic_limit), payload, retain, None)
 
     def _route(self, topic: str, payload: bytes, retained: bool, source: Optional[_Session]) -> None:
         with self._lock:

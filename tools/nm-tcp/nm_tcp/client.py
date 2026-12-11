@@ -222,8 +222,11 @@ class _Session:
             self._resolve(frame.message_id, frame.type, None)
         elif frame.type == p.ERROR:
             code = frame.data[0] if frame.data else 0
-            if not self._resolve(frame.message_id, None, _error(code)):
+            error = _error(code)
+            if not self._resolve(frame.message_id, None, error):
                 log.warning("gateway reported error %s %s", code, p.ERROR_NAMES.get(code, ""))
+            if code != p.REJECTED:  # every other error ends the session
+                raise error
         else:
             raise p.ProtocolError(f"unexpected frame type {frame.type}")
 
@@ -279,14 +282,17 @@ class Client:
                  backoff: tuple[float, float] = (1.0, 30.0),
                  on_connect: Optional[Callable[["Client"], None]] = None,
                  on_disconnect: Optional[Callable[[str], None]] = None,
-                 nonce_source: Callable[[int], bytes] = os.urandom):
+                 nonce_source: Callable[[int], bytes] = os.urandom,
+                 topic_root: str = p.DEFAULT_ROOT):
         """
         client_id: 6 bytes, the same across restarts for a real node. Random if omitted.
         reconnect: after a lost connection, retry with a doubling delay within `backoff`.
         ping_interval: seconds; by default the heartbeat the gateway asks for.
+        topic_root: the gateway's root, which counts towards the 192 bytes of a topic.
         """
         self.host, self.port, self.namespace = host, port, namespace
         self._key = p.check_key(key)
+        self.topic_limit = p.topic_limit(namespace, topic_root)
         self.client_id = bytes(client_id) if client_id is not None else os.urandom(6)
         if len(self.client_id) != 6:
             raise ValueError("client_id is 6 bytes")
@@ -443,7 +449,7 @@ class Client:
 
     def publish(self, topic: str, payload: Union[bytes, str] = b"", retain: bool = False) -> None:
         """Sends once, like MQTT QoS 0. An empty retained payload clears the retained message."""
-        data = p.message_data(p.check_topic(topic), _bytes(payload), retain)
+        data = p.message_data(p.check_topic(topic, self.topic_limit), _bytes(payload), retain)
         if len(data) > p.MAX_DATA:
             raise ValueError("topic and payload are at most 8190 bytes together")
         self._live().send(p.MESSAGE, data)
@@ -500,7 +506,7 @@ class Client:
 
     def _checked_will(self, will: Optional[Will]) -> Optional[Will]:
         if will:
-            p.check_topic(will.topic)
+            p.check_topic(will.topic, self.topic_limit)
             if len(self._will_data(will)) > p.MAX_DATA:
                 raise ValueError("the will is too large")
         return will

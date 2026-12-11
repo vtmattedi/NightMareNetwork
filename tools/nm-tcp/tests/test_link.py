@@ -178,19 +178,46 @@ class Traffic(LinkCase):
 
     def test_largest_message_and_longest_topic(self):
         a, b, inbox = self.client(), self.client(), Inbox()
-        topic = "t" * 192
+        topic = "t" * 184  # nm/home/ takes the other 8 of 192
         b.subscribe(topic, inbox)
-        payload = bytes(p.MAX_DATA - 2 - 192)
+        payload = bytes(p.MAX_DATA - 2 - 184)
         a.publish(topic, payload)
         self.assertEqual(inbox.get().payload, payload)
         with self.assertRaises(ValueError):
             a.publish(topic, payload + b"x")
         with self.assertRaises(ValueError):
-            a.publish("t" * 193, b"")
+            a.publish("t" * 185, b"")
+        with self.assertRaises(ValueError):
+            a.set_will(Will("t" * 185, b""))
         with self.assertRaises(ValueError):
             a.publish("a/+", b"")
         with self.assertRaises(ValueError):
             a.subscribe("a/#/b", inbox)
+
+    def test_topic_limit_counts_the_prefix(self):
+        self.assertEqual(p.topic_limit("home"), 184)
+        self.assertEqual(p.topic_limit(""), 192)
+        self.assertEqual(p.topic_limit("home", "other"), 181)
+
+    def test_gateway_drops_a_topic_that_is_too_long(self):
+        b, inbox = self.client(), Inbox()
+        b.subscribe("#", inbox)
+        link = handshake("127.0.0.1", self.gateway.port, KEY, NAMESPACE, b"\x02longt")
+        self.addCleanup(link.sock.close)
+        link.send(p.MESSAGE, p.message_data("t" * 185, b"x", True))
+        link.send(p.PING)
+        self.assertEqual(link.receive(time.monotonic() + 2).type, p.PONG)
+        inbox.assert_quiet()
+        self.assertEqual(self.gateway.retained, {})
+
+    def test_rejected_leaves_the_session_open_other_errors_close_it(self):
+        client = self.client(client_id=b"\x02error")
+        session = self.gateway.sessions[b"\x02error"]
+        with self.assertLogs("nm_tcp.client", "WARNING"):
+            session.send(p.ERROR, bytes([p.REJECTED]), 999)
+            client.ping()
+            session.send(p.ERROR, bytes([p.INVALID_FRAME]), 999)
+            wait_until(lambda: not client.connected, what="the client to close")
 
     def test_ping(self):
         self.assertLess(self.client().ping(), 2)

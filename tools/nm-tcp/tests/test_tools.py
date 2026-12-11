@@ -96,6 +96,23 @@ class Programs(LinkCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("FAIL  no Last Will after DISCONNECT", result.stdout)
 
+    def test_hardware_check_cleans_up_when_a_check_fails_midway(self):
+        """A gateway that never sets the retained flag fails after retained messages exist."""
+        route = self.gateway._handle
+
+        def forget_the_flag(session, frame):
+            deliver = session.deliver
+            session.deliver = lambda topic, payload, retained: deliver(topic, payload, False)
+            route(session, frame)
+
+        self.gateway._handle = forget_the_flag
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL  retained messages are replayed", result.stdout)
+        self.assertIn("cleared 2 retained test topic(s)", result.stdout)
+        self.assertEqual(self.gateway.retained, {})
+        self.assertTrue(all(t.startswith("ESP-NM-TCPTEST000001/") for t, _, _ in self.gateway.uplink))
+
     def test_command_line_pub(self):
         observer, inbox = self.client(), Inbox()
         observer.subscribe("cli/test", inbox)
