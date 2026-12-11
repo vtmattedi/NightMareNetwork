@@ -71,6 +71,12 @@
 #ifndef NM_SOFTWARE_NAME
 #define NM_SOFTWARE_NAME ""
 #endif
+// What this node can be used as, from spec/types.yaml: "light" or "light,sensor". Names are
+// separated by commas, without spaces. Only list a type whose required Resources this
+// firmware declares. Published as `types` in the online status and in info; empty means none.
+#ifndef NM_NODE_TYPES
+#define NM_NODE_TYPES ""
+#endif
 #ifndef NM_ENABLE_SCHEDULER
 #define NM_ENABLE_SCHEDULER 1
 #endif

@@ -52,6 +52,13 @@ void addIdentity(cJSON *root, bool online)
         cJSON_AddStringToObject(software, "id", NightMare::softwareId());
         cJSON_AddStringToObject(software, "version", NightMare::firmwareVersion());
     }
+    if (online && NightMare::nodeTypes()[0] != '\0')
+    {
+        cJSON *types = cJSON_AddArrayToObject(root, "types");
+        NightMare::forEachNodeType([&](const std::string &type) {
+            cJSON_AddItemToArray(types, cJSON_CreateString(type.c_str()));
+        });
+    }
     cJSON_AddStringToObject(root, "generation", bootGeneration.c_str());
 }
 }

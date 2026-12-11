@@ -74,6 +74,12 @@ timezone
 online
     current presence state represented by this publication
 
+software
+    online only: the program the node runs (see Software identity)
+
+types
+    online only: what the node can be used as (see Types)
+
 via
     the route this document travelled, absent when there is none:
       transport  "MQTT" or "ESP_NOW"
@@ -132,6 +138,32 @@ declares none.
 Software that is not firmware (a bridge, a script) publishes the same object, and gives
 `hardware` a value that is unique to the unit it stands for, such as `XIAOMI-<MAC>`. The model
 name belongs in `info.hardware.board`.
+
+### Types
+
+What a node can be used as, so a screen or a consumer can drive it without knowing who made it.
+Each type in [`spec/types.yaml`](../../spec/types.yaml) promises a set of Resource names: a
+`light` has a writable boolean `light:power`. Declare them in the project, next to the software
+id:
+
+```cpp
+// include/NightMareConfig.h
+#define NM_NODE_TYPES "light,sensor"
+```
+
+Names are lowercase and separated by commas, without spaces; the build fails otherwise. The
+build does not check the Resources: list a type only when the firmware declares every Resource
+it requires, and at least one of its `any_of` Resources.
+
+The **online** status then carries:
+
+```json
+"types": ["light", "sensor"]
+```
+
+A gateway's status carries it too. The offline status and the Last Will leave it out, like
+`software`, and a reader keeps the last list it saw. `info` always has `types`, an empty array
+when the node declares none, which is how a reader learns that firmware dropped its types.
 
 ## Status and Last Will
 
@@ -198,6 +230,8 @@ It is an aggregate of facts that are static or boot-scoped enough that they do n
 identity
 hardware
 build
+software   only when NM_SOFTWARE_ID is set
+types      array, empty when the node declares none
 boot
 ota
 ```
