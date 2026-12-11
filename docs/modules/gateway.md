@@ -228,6 +228,48 @@ NightMare log levels are compile-time, so the per-hop trace of
 `<device>/hardware` documents has its own runtime switch,
 `NightMareGateway_setHardwareTrace()` (on by default), on top of info level.
 
+## Memory
+
+A gateway runs out of internal RAM long before it runs out of PSRAM, so on a
+board with PSRAM its policy is to use PSRAM for everything that allows it.
+`NM_ENABLE_GATEWAY` turns the policy on (`NM_PSRAM_STACKS`); the application's
+`sdkconfig.defaults` decides whether the build can follow it:
+
+```ini
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_USE_MALLOC=y
+# Code and constants run from PSRAM, so writing flash does not switch the cache
+# off. This is what makes task stacks in PSRAM safe.
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
+# Allocations, Wi-Fi, lwIP, TLS and mDNS.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y
+CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
+```
+
+With `CONFIG_SPIRAM_XIP_FROM_PSRAM` and external task stacks both set, the
+gateway, MQTT publisher, scheduler, Wi-Fi monitor and library HTTP server tasks
+take their stacks from PSRAM. Without them they stay in internal RAM and nothing
+else changes. The cost is the firmware's size in PSRAM and a copy at boot.
+
+Tasks that ESP-IDF creates itself (Wi-Fi, TCP/IP, system event, esp-mqtt, the
+timers) keep internal stacks.
+
+Mapping flash (`esp_partition_mmap`, and therefore `esp_ota_begin`,
+`esp_ota_end`, `esp_ota_set_boot_partition` and
+`esp_ota_mark_app_valid_cancel_rollback`) still needs an internal stack. The
+library's OTA already does this. Application code that maps flash from one of
+the tasks above wraps the call:
+
+```cpp
+#include <Util/TaskMemory.h>
+NightMare::TaskMemory::onInternalStack([&] { /* esp_partition_mmap(...) */ });
+```
+
 ## Network contract
 
 A random 64-bit hexadecimal `generation` is created once per boot. Generation

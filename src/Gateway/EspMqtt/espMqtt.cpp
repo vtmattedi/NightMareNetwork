@@ -5,6 +5,7 @@
 #include "mqtt_client.h"
 #include "mqtt5_client.h"
 #include <Core/Logs.h>
+#include <Util/TaskMemory.h>
 #include <Core/TopicNamespace.h>
 #include "esp_heap_caps.h"
 #include "esp_wifi.h"
@@ -789,7 +790,7 @@ void mqtt_init(void)
     }
 
     ESP_ERROR_CHECK(esp_mqtt_client_register_event(s_client, MQTT_EVENT_ANY, mqtt_event_handler, NULL));
-    if (xTaskCreate(publisher_task, "MqttPublisher", PUBLISHER_STACK_SIZE, NULL,
+    if (NightMare::TaskMemory::create(publisher_task, "MqttPublisher", PUBLISHER_STACK_SIZE, NULL,
                     PUBLISHER_PRIORITY, NULL) != pdPASS)
     {
         LOG_ERROR(TAG, "Failed to start publisher task");

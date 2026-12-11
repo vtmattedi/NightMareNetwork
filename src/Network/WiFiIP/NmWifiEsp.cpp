@@ -5,6 +5,7 @@
 
 #include <Core/Logs.h>
 #include <Network/WiFiRadio/NmWifiRadio.h>
+#include <Util/TaskMemory.h>
 #if NM_NETWORK_ESPNOW
 #include <Network/EspNow/NmEspNowConnection.h>
 #endif
@@ -407,7 +408,7 @@ void monitorTask(void *)
         vTaskDelay(pdMS_TO_TICKS(100));
     }
     monitorTaskHandle = nullptr;
-    vTaskDelete(nullptr);
+    NightMare::TaskMemory::endCurrentTask();
 }
 
 bool startMonitor()
@@ -417,8 +418,8 @@ bool startMonitor()
         return true;
     // 6 KB: the state callback runs here, and on CONNECTED that starts OTA,
     // SNTP and the network connection, and saves to NVS.
-    return xTaskCreate(monitorTask, "wifi_monitor", 6144, nullptr, 1,
-                       &monitorTaskHandle) == pdPASS;
+    return NightMare::TaskMemory::create(monitorTask, "wifi_monitor", 6144, nullptr, 1,
+                                         &monitorTaskHandle) == pdPASS;
 }
 
 bool stopMonitor()

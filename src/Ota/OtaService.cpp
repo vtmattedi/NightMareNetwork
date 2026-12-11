@@ -10,6 +10,7 @@
 #include <Core/PlatformClock.h>
 #include <Core/Time.h>
 #include <Network/NmConnection.h>
+#include <Util/TaskMemory.h>
 
 #include <esp_app_format.h>
 #include <esp_ota_ops.h>
@@ -120,7 +121,10 @@ public:
         handle_ = 0;
         // Sequential writes: erase as the image arrives instead of the whole slot up front, which
         // would block for seconds.
-        return esp_ota_begin(next_, OTA_WITH_SEQUENTIAL_WRITES, &handle_) == ESP_OK;
+        bool ok = false;
+        NightMare::TaskMemory::onInternalStack(
+            [&] { ok = esp_ota_begin(next_, OTA_WITH_SEQUENTIAL_WRITES, &handle_) == ESP_OK; });
+        return ok;
     }
     bool flashWrite(const uint8_t *data, size_t length) override
     {
@@ -130,7 +134,10 @@ public:
     {
         const esp_ota_handle_t h = handle_;
         handle_ = 0;
-        return h != 0 && esp_ota_end(h) == ESP_OK;
+        bool ok = false;
+        if (h != 0)
+            NightMare::TaskMemory::onInternalStack([&] { ok = esp_ota_end(h) == ESP_OK; });
+        return ok;
     }
     void flashAbort() override
     {
@@ -142,19 +149,19 @@ public:
     {
         return available_ && esp_partition_read(next_, offset, out, length) == ESP_OK;
     }
-    bool activateNew() override { return available_ && esp_ota_set_boot_partition(next_) == ESP_OK; }
+    bool activateNew() override { return available_ && bootFrom(next_); }
     bool activateSlot(const char *label) override
     {
         if (label == nullptr || label[0] == '\0')
             return false;
         const esp_partition_t *p =
             esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, label);
-        return p != nullptr && esp_ota_set_boot_partition(p) == ESP_OK;
+        return p != nullptr && bootFrom(p);
     }
     void markValid() override
     {
 #ifdef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
-        esp_ota_mark_app_valid_cancel_rollback();
+        NightMare::TaskMemory::onInternalStack([] { esp_ota_mark_app_valid_cancel_rollback(); });
 #endif
     }
 
@@ -224,6 +231,14 @@ public:
     void reboot() override { esp_restart(); }
 
 private:
+    // These esp_ota calls map flash, which a PSRAM stack may not do (TaskMemory.h).
+    static bool bootFrom(const esp_partition_t *partition)
+    {
+        bool ok = false;
+        NightMare::TaskMemory::onInternalStack([&] { ok = esp_ota_set_boot_partition(partition) == ESP_OK; });
+        return ok;
+    }
+
     const esp_partition_t *running_ = nullptr;
     const esp_partition_t *next_ = nullptr;
     bool available_ = false;

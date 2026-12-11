@@ -32,6 +32,7 @@
 #include <strings.h>
 #include "esp_timer.h"
 #include <Core/Logs.h>
+#include <Util/TaskMemory.h>
 #include <algorithm>
 #include <atomic>
 #include <mutex>
@@ -1302,7 +1303,7 @@ bool NightMareGateway_init(const NightMareGatewayConfig &config)
     }
 
     s_initialized.store(true, std::memory_order_release);
-    if (xTaskCreate(gatewayTask, "GatewayTask", NM_GATEWAY_TASK_STACK, NULL, NM_GATEWAY_TASK_PRIORITY, &s_task) != pdPASS)
+    if (NightMare::TaskMemory::create(gatewayTask, "GatewayTask", NM_GATEWAY_TASK_STACK, NULL, NM_GATEWAY_TASK_PRIORITY, &s_task) != pdPASS)
     {
         LOG_ERROR(TAG, "Failed to start the gateway task");
         s_task = NULL;

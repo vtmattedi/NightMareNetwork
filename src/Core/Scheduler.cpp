@@ -7,6 +7,7 @@
 #include "Time.h"
 #include <ArduinoJson.h>
 #include "Storage.h"
+#include <Util/TaskMemory.h>
 #include <freertos/semphr.h>
 
 namespace
@@ -124,7 +125,7 @@ bool Scheduler::startTask(uint8_t priority, uint32_t stackSize)
         return false;
 
     TaskHandle_t handle = nullptr;
-    if (xTaskCreate(task, "JobScheduler", stackSize, this, priority, &handle) != pdPASS)
+    if (NightMare::TaskMemory::create(task, "JobScheduler", stackSize, this, priority, &handle) != pdPASS)
         return false;
     schedulerTask_ = handle;
     return true;

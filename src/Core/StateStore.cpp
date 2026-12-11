@@ -4,9 +4,10 @@
 #include "StateStore.h"
 #include "SystemState.h"
 #include "Storage.h"
+#include <Util/TaskMemory.h>
 #include <ArduinoJson.h>
 
-StateStore PersistentSettings(true);
+NM_PSRAM_BSS StateStore PersistentSettings(true); // ~6 KB, its inline table
 
 bool StateStore::begin()
 {
