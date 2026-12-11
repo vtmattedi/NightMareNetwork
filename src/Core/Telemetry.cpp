@@ -787,6 +787,11 @@ TelemetryResult TelemetryService::getInfo(InfoType type) const
                 software["name"] = NightMare::softwareName();
             software["version"] = NightMare::firmwareVersion();
         }
+        {
+            // Always present, so a reader can tell "no types any more" from "not said".
+            JsonArray types = doc["types"].to<JsonArray>();
+            NightMare::forEachNodeType([&](const std::string &type) { types.add(type); });
+        }
         appendBoot(doc["boot"].to<JsonObject>());
         appendOta(doc["ota"].to<JsonObject>());
         break;

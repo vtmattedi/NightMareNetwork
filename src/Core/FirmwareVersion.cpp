@@ -29,6 +29,25 @@ constexpr bool validSoftwareId(const char *id)
 }
 static_assert(validSoftwareId(NM_SOFTWARE_ID),
               "NM_SOFTWARE_ID must be empty or 1-32 characters of [a-z0-9-] starting with a letter");
+
+constexpr bool validNodeTypes(const char *list)
+{
+    bool atStart = true;
+    int i = 0;
+    for (; list[i] != '\0'; ++i)
+    {
+        const char c = list[i];
+        const bool letter = c >= 'a' && c <= 'z';
+        if (atStart && !letter)
+            return false;
+        if (!atStart && !letter && !(c >= '0' && c <= '9') && c != '-' && c != '_' && c != ',')
+            return false;
+        atStart = c == ',';
+    }
+    return i == 0 || !atStart;
+}
+static_assert(validNodeTypes(NM_NODE_TYPES),
+              "NM_NODE_TYPES must be empty or names like \"light,sensor\": lowercase, comma-separated, no spaces");
 }
 
 const char *NightMare::firmwareVersion()
@@ -44,4 +63,9 @@ const char *NightMare::softwareId()
 const char *NightMare::softwareName()
 {
     return NM_SOFTWARE_NAME;
+}
+
+const char *NightMare::nodeTypes()
+{
+    return NM_NODE_TYPES;
 }

@@ -1222,6 +1222,11 @@ namespace NightMare
             software["id"] = softwareId();
             software["version"] = firmwareVersion();
         }
+        if (online && current && nodeTypes()[0] != '\0')
+        {
+            JsonArray types = doc["types"].to<JsonArray>();
+            forEachNodeType([&](const std::string &type) { types.add(type); });
+        }
         if (via != ConnectionType::AUTO)
         {
             JsonObject route = doc["via"].to<JsonObject>();
