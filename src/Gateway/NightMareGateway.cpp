@@ -5,6 +5,10 @@
 #endif
 #include <Gateway/EspNow/espBroker.h>
 #include <Gateway/Uplink/GatewayUplink.h>
+#include <Gateway/GatewayIngress.h>
+#if NM_GATEWAY_TCP
+#include <Gateway/Tcp/tcpIngress.h>
+#endif
 #include <Gateway/Broker/Message.h>
 #include <Core/Time.h>
 #include <Gateway/GatewayStats.h>
@@ -26,6 +30,7 @@
 #include <strings.h>
 #include "esp_timer.h"
 #include <Core/Logs.h>
+#include <algorithm>
 #include <atomic>
 #include <new>
 #include <utility>
@@ -64,6 +69,9 @@ static std::atomic<bool> s_enabled{true}; // cleared by "gateway off", see Night
 // until the gateway tick hands it to espBroker_init(), which keeps its own.
 static bool s_espnowEnabled = true;
 static bool s_mqttEnabled = true;
+#if NM_GATEWAY_TCP
+static bool s_tcpEnabled = true;
+#endif
 static void (*s_onTick)() = nullptr;
 // Wi-Fi is the application's; these say whether it is far enough along.
 static bool (*s_radioReady)() = nullptr;
@@ -124,13 +132,81 @@ bool NightMareGateway_hardwareTrace()
     return s_hardwareTrace.load(std::memory_order_relaxed);
 }
 
+// --- Ingresses ---------------------------------------------------------------
+
+#if NM_GATEWAY_ESPNOW
+static bool espNowDeliver(const NightMare::Message &message, const void *except)
+{
+    // Only compared against ESP-NOW sessions, so another ingress's sender
+    // matches none of them.
+    return espBroker_broadcastMessage(message, static_cast<const NightMare::Device *>(except));
+}
+
+static size_t espNowSessionCount()
+{
+    return espBroker_deviceCount();
+}
+
+static size_t espNowSubscriberCount()
+{
+    return espBroker_subscriberCount();
+}
+
+static void espNowSnapshot(std::vector<GatewayChild> &out)
+{
+    std::vector<EspBrokerDeviceInfo> devices;
+    espBroker_snapshotDevices(devices);
+    for (EspBrokerDeviceInfo &device : devices)
+    {
+        GatewayChild child;
+        child.id = std::move(device.mac);
+        child.name = std::move(device.name);
+        child.transport = "espnow";
+        child.connected = device.state == NightMare::SessionState::CONNECTED && !device.suspended;
+        child.lastWillTopic = std::move(device.lastWillTopic);
+        child.lastWillPayload = std::move(device.lastWillPayload);
+        child.lastWillRetained = device.lastWillRetained;
+        out.push_back(std::move(child));
+    }
+}
+
+static const GatewayIngress s_espNowIngress = {"espnow",           espNowDeliver,
+                                               espNowSessionCount, espNowSubscriberCount,
+                                               espBroker_connectedDeviceNamed, espNowSnapshot};
+#endif
+
+// Every way children are reached, null terminated. One that is not running has
+// no sessions.
+static const GatewayIngress *const s_ingresses[] = {
+#if NM_GATEWAY_ESPNOW
+    &s_espNowIngress,
+#endif
+#if NM_GATEWAY_TCP
+    &g_tcpIngress,
+#endif
+    nullptr};
+
 static bool localUp()
 {
-#if NM_GATEWAY_ESPNOW
-    return espBroker_subscriberCount() > 0;
-#else
+    for (const GatewayIngress *const *ingress = s_ingresses; *ingress != nullptr; ++ingress)
+        if ((*ingress)->subscriberCount() > 0)
+            return true;
     return false;
-#endif
+}
+
+static bool childSpeaksFor(const std::string &name)
+{
+    for (const GatewayIngress *const *ingress = s_ingresses; *ingress != nullptr; ++ingress)
+        if ((*ingress)->hasNode(name))
+            return true;
+    return false;
+}
+
+static void snapshotChildren(std::vector<GatewayChild> &children)
+{
+    children.clear();
+    for (const GatewayIngress *const *ingress = s_ingresses; *ingress != nullptr; ++ingress)
+        (*ingress)->snapshot(children);
 }
 
 static bool remoteUp()
@@ -143,16 +219,14 @@ bool NightMareGateway_uplinkConnected()
     return remoteUp();
 }
 
-static bool sendLocal(const NightMare::Message &message, const NightMare::Device *except = nullptr)
+// Every connected child with a filter matching the topic, on every ingress,
+// except the session that sent it.
+static bool sendLocal(const NightMare::Message &message, const void *except = nullptr)
 {
-#if NM_GATEWAY_ESPNOW
-    // Every connected local device with a filter matching the topic.
-    return espBroker_broadcastMessage(message, except);
-#else
-    (void)message;
-    (void)except;
-    return false;
-#endif
+    bool sent = false;
+    for (const GatewayIngress *const *ingress = s_ingresses; *ingress != nullptr; ++ingress)
+        sent = (*ingress)->deliver(message, except) || sent;
+    return sent;
 }
 
 static bool sendRemote(const NightMare::Message &message)
@@ -161,15 +235,6 @@ static bool sendRemote(const NightMare::Message &message)
         return false;
     gwCount(g_gatewayStats.msgsToRemote);
     return true;
-}
-
-static void snapshotDevices(std::vector<EspBrokerDeviceInfo> &devices)
-{
-#if NM_GATEWAY_ESPNOW
-    espBroker_snapshotDevices(devices);
-#else
-    devices.clear();
-#endif
 }
 
 // Only on the gateway's own task: in MANUAL mode the watchdog belongs to the
@@ -200,11 +265,11 @@ bool GatewayUplink_prepareSession(bool (*publishNow)(const NightMare::Message &m
             return false;
     }
 
-    std::vector<EspBrokerDeviceInfo> devices;
-    snapshotDevices(devices);
+    std::vector<GatewayChild> children;
+    snapshotChildren(children);
     const NightMare::Message status = retainedMessage(GatewayState::statusTopic(), GatewayState::statusJson(true));
     const NightMare::Message network = retainedMessage(GatewayState::networkTopic(), GatewayState::networkJson(true));
-    const NightMare::Message clients = retainedMessage(GatewayState::clientsTopic(), GatewayState::clientsJson(devices));
+    const NightMare::Message clients = retainedMessage(GatewayState::clientsTopic(), GatewayState::clientsJson(children));
     if (!publishNow(status) || !publishNow(network) || !publishNow(clients))
         return false;
     s_lastPublishedNetwork.assign(network.payload.begin(), network.payload.end());
@@ -255,17 +320,17 @@ void replyMessage(const NightMare::Message &current, const NightMare::Message &r
 }
 
 // {"wifi":bool,"mqtt":bool,"subscribers":N,"devices":[{"mac","cid","state","subs","lastSeenS","lastWill"},...]}
+// TCP sessions are listed too, with "transport":"tcp".
 static NightMare::Message buildDebugTelemetry()
 {
     std::string json = "{\"wifi\":";
     json += ipReady() ? "true" : "false";
     json += ",\"mqtt\":";
     json += remoteUp() ? "true" : "false";
-#if NM_GATEWAY_ESPNOW
-    json += ",\"subscribers\":" + std::to_string(espBroker_subscriberCount());
-#else
-    json += ",\"subscribers\":0";
-#endif
+    size_t subscribers = 0;
+    for (const GatewayIngress *const *ingress = s_ingresses; *ingress != nullptr; ++ingress)
+        subscribers += (*ingress)->subscriberCount();
+    json += ",\"subscribers\":" + std::to_string(subscribers);
     json += ",\"devices\":[";
 
     const uint64_t nowMs = (uint64_t)(esp_timer_get_time() / 1000);
@@ -292,6 +357,22 @@ static NightMare::Message buildDebugTelemetry()
         json += row;
 #endif
     }
+#if NM_GATEWAY_TCP
+    std::vector<NightMare::TcpLink::SessionInfo> sessions;
+    tcpIngress_snapshotSessions(sessions);
+    for (const NightMare::TcpLink::SessionInfo &session : sessions)
+    {
+        if (json.back() != '[')
+            json += ",";
+        char row[192];
+        snprintf(row, sizeof(row),
+                 "{\"mac\":\"%s\",\"cid\":%u,\"state\":\"connected\",\"subs\":%u,\"lastSeenS\":%llu,\"lastWill\":%s,"
+                 "\"transport\":\"tcp\"}",
+                 MacAddress(session.clientId).toString().c_str(), (unsigned)session.cid, (unsigned)session.subscriptions,
+                 (unsigned long long)((nowMs - session.lastSeenMs) / 1000), session.hasLastWill ? "true" : "false");
+        json += row;
+    }
+#endif
     json += "]}";
 
     NightMare::Message telemetry;
@@ -341,7 +422,7 @@ static bool answerControlRequest(const NightMare::Message &request)
 struct LocalHandler
 {
     const char *filter;
-    bool localOnly; // only for messages that came from an ESP-NOW device
+    bool localOnly; // only for messages that came from a child
     bool (*handle)(const NightMare::Message &message);
 };
 
@@ -369,15 +450,15 @@ static bool resolveLocally(const NightMare::Message &message)
 }
 
 // The one place a message from either side is handled, before it is routed:
-// device == nullptr means it arrived over MQTT, a non-null device means it
-// arrived from that local ESP-NOW peer over ESP-NOW. Order: try to resolve it
+// sender == nullptr means it arrived over MQTT, anything else is the session of
+// the child that published it, on any ingress. Order: try to resolve it
 // locally, and only if the gateway cannot, route and bridge it.
-void onMessage(const NightMare::Device *device, NightMare::Message message)
+static void onMessage(const void *sender, NightMare::Message message)
 {
-    gwCount(device != nullptr ? g_gatewayStats.msgsFromLocal : g_gatewayStats.msgsFromRemote);
-    message.direction = device != nullptr ? NightMare::Direction::LOCAL_TO_REMOTE : NightMare::Direction::REMOTE_TO_LOCAL;
+    gwCount(sender != nullptr ? g_gatewayStats.msgsFromLocal : g_gatewayStats.msgsFromRemote);
+    message.direction = sender != nullptr ? NightMare::Direction::LOCAL_TO_REMOTE : NightMare::Direction::REMOTE_TO_LOCAL;
 
-    if (device == nullptr && message.persistent)
+    if (sender == nullptr && message.persistent)
     {
         std::vector<NightMare::Message> recovered;
         if (s_gatewayRecovery.consume(message, recovered))
@@ -395,22 +476,20 @@ void onMessage(const NightMare::Device *device, NightMare::Message message)
     // Our own retained presence was tombstoned (manual clear, "erase all
     // retained", a broker that lost its store). Reassert it instead of waiting
     // for the next reconnect.
-    if (device == nullptr && message.persistent && message.payload.empty() &&
+    if (sender == nullptr && message.persistent && message.payload.empty() &&
         (message.topic == GatewayState::statusTopic() || message.topic == GatewayState::networkTopic()))
     {
         s_projectionStale.store(true, std::memory_order_release);
         return;
     }
 
-    // A retained broker status is older than a live authenticated ESP-NOW
+    // A retained broker status is older than a live authenticated child
     // session. Never let an offline replay overwrite the gateway-owned truth.
-    if (device == nullptr && message.persistent && topicMatchesPattern(message.topic, "+/status"))
+    if (sender == nullptr && message.persistent && topicMatchesPattern(message.topic, "+/status"))
     {
-#if NM_GATEWAY_ESPNOW
         const std::string name = message.topic.substr(0, message.topic.size() - strlen("/status"));
-        if (espBroker_connectedDeviceNamed(name))
+        if (childSpeaksFor(name))
             return;
-#endif
     }
 
     // Addressed to the gateway itself as a NightMare device: its Resources and
@@ -423,14 +502,24 @@ void onMessage(const NightMare::Device *device, NightMare::Message message)
 
     retainIfPersistent(message);
 
-    // Broker stage: every local device subscribed to this topic, minus
-    // whoever produced it, which is what stops a message bouncing back to
-    // its own sender. A remote (MQTT) message has already reached its far
-    // side by arriving here at all.
-    sendLocal(message, device);
+    // Broker stage: every child subscribed to this topic, minus whoever
+    // produced it, which is what stops a message bouncing back to its own
+    // sender. A remote (MQTT) message has already reached its far side by
+    // arriving here at all.
+    sendLocal(message, sender);
 
-    if (device != nullptr)
+    if (sender != nullptr)
         sendRemote(message);
+}
+
+void GatewayIngress_publish(const void *sender, NightMare::Message message)
+{
+    onMessage(sender, std::move(message));
+}
+
+void GatewayIngress_retained(const std::string &filter, std::vector<NightMare::Message> &out)
+{
+    s_vault.getMessagesForTopic(filter, out);
 }
 
 #if NM_GATEWAY_ESPNOW
@@ -456,8 +545,7 @@ void espBroker_onMessage(NightMare::Device *device, NightMare::Message message)
 void espBroker_onSubscribe(const NightMare::Device *device, const std::string &filter)
 {
     std::vector<NightMare::Message> retained;
-    if (!s_vault.getMessagesForTopic(filter, retained))
-        return;
+    GatewayIngress_retained(filter, retained);
 
     for (const NightMare::Message &message : retained)
         espBroker_sendMessage(device, message);
@@ -515,6 +603,9 @@ static void stopServices(void)
 #if NM_GATEWAY_ESPNOW
     espBroker_shutdown();
 #endif
+#if NM_GATEWAY_TCP
+    tcpIngress_stop();
+#endif
     if (s_uplink != nullptr && s_uplinkStarted)
     {
         s_uplink->stop();
@@ -550,9 +641,18 @@ static void publishGatewayProjection()
 {
     if (!remoteUp())
         return;
-    std::vector<EspBrokerDeviceInfo> devices;
-    snapshotDevices(devices);
-    const std::string clients = GatewayState::clientsJson(devices);
+#if NM_GATEWAY_TCP
+    // Open TCP connections make the tick run more often; the documents are not
+    // worth rebuilding faster than before.
+    static uint32_t s_lastBuildMs = 0;
+    const uint32_t buildMs = (uint32_t)(esp_timer_get_time() / 1000);
+    if (buildMs - s_lastBuildMs < NM_GATEWAY_TICK_MS && !s_projectionStale.load(std::memory_order_acquire))
+        return;
+    s_lastBuildMs = buildMs;
+#endif
+    std::vector<GatewayChild> children;
+    snapshotChildren(children);
+    const std::string clients = GatewayState::clientsJson(children);
     if (clients != s_lastPublishedClients && s_uplink->publish(retainedMessage(GatewayState::clientsTopic(), clients)))
         s_lastPublishedClients = clients;
     // The broker copy of status/network can vanish without us noticing, so
@@ -677,6 +777,10 @@ static void gatewayStep()
         if (s_espnowEnabled)
             serviceEspNow();
 #endif
+#if NM_GATEWAY_TCP
+        if (s_tcpEnabled)
+            tcpIngress_process(ipReady());
+#endif
         drainInbound();
         publishGatewayProjection();
         break;
@@ -694,6 +798,21 @@ static void gatewayStep()
     reportLink();
 }
 
+// How long the own task may sleep. ESP-NOW and MQTT wake it; TCP sockets do
+// not, so open connections shorten the sleep.
+static TickType_t idleTicks()
+{
+#if NM_GATEWAY_TCP
+    // Input left over from this pass: come straight back, but still block, so
+    // a flooding node cannot starve the idle task.
+    if (tcpIngress_busy())
+        return 1;
+    if (tcpIngress_hasConnections())
+        return std::max<TickType_t>(1, pdMS_TO_TICKS(std::min(NM_GATEWAY_TCP_POLL_MS, NM_GATEWAY_TICK_MS)));
+#endif
+    return pdMS_TO_TICKS(NM_GATEWAY_TICK_MS);
+}
+
 static void gatewayTask(void *)
 {
     esp_task_wdt_add(NULL);
@@ -705,7 +824,7 @@ static void gatewayTask(void *)
         // Sleeps until work arrives (an ESP-NOW packet or an MQTT message wakes
         // this task), or NM_GATEWAY_TICK_MS at most for the timed work: beacon,
         // pruning, link status.
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(NM_GATEWAY_TICK_MS));
+        ulTaskNotifyTake(pdTRUE, idleTicks());
     }
 }
 
@@ -816,6 +935,11 @@ bool NightMareGateway_init(const NightMareGatewayConfig &config)
         LOG_ERROR(TAG, "mqttClient needs NM_GATEWAY_MQTT compiled in");
         return false;
     }
+    if (config.tcpServer && !NM_GATEWAY_TCP)
+    {
+        LOG_ERROR(TAG, "tcpServer needs NM_GATEWAY_TCP compiled in");
+        return false;
+    }
     // With the library's Wi-Fi compiled in, the gateway follows it unless the
     // application says otherwise.
     bool (*radioReady)() = config.radioReady;
@@ -839,6 +963,23 @@ bool NightMareGateway_init(const NightMareGatewayConfig &config)
         LOG_ERROR(TAG, "mqttClient needs mqttConfig.host and ipReady");
         return false;
     }
+
+#if NM_GATEWAY_TCP
+    if (config.tcpServer)
+    {
+        const bool ownKey = config.tcpConfig.key != nullptr;
+        if (ipReadyFn == nullptr ||
+            !tcpIngress_configure(ownKey ? config.tcpConfig.key : config.espnowConfig.psk,
+                                  ownKey ? config.tcpConfig.keyLength : config.espnowConfig.pskLength,
+                                  config.tcpConfig.port))
+        {
+            LOG_ERROR(TAG, "tcpServer needs ipReady, a port and a %u..%u byte network key",
+                      (unsigned)NightMare::EspNowAuth::MinPskLength, (unsigned)NightMare::EspNowAuth::MaxPskLength);
+            return false;
+        }
+    }
+    s_tcpEnabled = config.tcpServer;
+#endif
 
     GatewayState::begin();
     GatewayState::setUplink(config.mqttClient, config.mqttConfig.uplink == NightMareGatewayUplink::REMOTE);

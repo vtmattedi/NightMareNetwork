@@ -1,6 +1,6 @@
 ---
 title: Gateway
-description: The NightMare Gateway service -- an ESP-NOW broker bridged to MQTT that is itself a NightMare device.
+description: The NightMare Gateway service -- an ESP-NOW and TCP broker bridged to MQTT that is itself a NightMare device.
 section: modules
 order: 45
 ---
@@ -9,8 +9,14 @@ order: 45
 
 The NightMare Gateway is an ESP-NOW broker for NightMare devices, bridged to an
 MQTT broker. ESP-NOW clients ([ESP-NOW protocol](espnow-protocol.md)) reach the
-network through it. It is also a NightMare device in its own right: it has a
-device identity, Configs, Resources and a command console.
+network through it, and, when compiled in, so do nodes on the IP network over
+the encrypted [TCP link](tcp-link.md). It is also a NightMare device in its own
+right: it has a device identity, Configs, Resources and a command console.
+
+A device connected through either link is a child of the gateway. What a child
+publishes reaches matching subscribers on both links, except itself, and goes to
+the broker. Sections below that speak of ESP-NOW children apply to TCP children
+too unless they are about the radio.
 
 It is compiled in with `NM_ENABLE_GATEWAY` and lives in `src/Gateway/`.
 
@@ -70,6 +76,8 @@ string. It returns `false` when the configuration is unusable.
 ```text
 espnowBroker     run the ESP-NOW side (needs NM_GATEWAY_ESPNOW)
 espnowConfig     the network PSK, 16..64 bytes, shared with every device
+tcpServer        run the TCP link (needs NM_GATEWAY_TCP)
+tcpConfig        its port, and a key if not the ESP-NOW one
 mqttClient       run the MQTT uplink (needs NM_GATEWAY_MQTT)
 mqttConfig       uplink REMOTE | LOCAL, host, port, tls, caCertificate,
                  username, password
@@ -96,6 +104,7 @@ are checked. `uplink` is what devices read in the gateway announcement
 NM_ENABLE_GATEWAY         the service                       default 0
 NM_GATEWAY_ESPNOW         the local ESP-NOW broker          default NM_ENABLE_GATEWAY
 NM_GATEWAY_MQTT           the MQTT uplink                   default NM_ENABLE_GATEWAY
+NM_GATEWAY_TCP            the TCP link (tcp-link.md)        default 0
 NM_GATEWAY_OWN_TASK       default tickMode: 1 TASK, 0 MANUAL  default 1
 NM_GATEWAY_TASK_STACK     own task stack, bytes             default 12288
 NM_GATEWAY_TASK_PRIORITY  own task priority                 default 5
@@ -115,10 +124,10 @@ Every gateway publishes the same quick status and accepts the same controls,
 on the normal Resource topics (`<id>/resource/<name>/state`, `/set`):
 
 ```text
-gateway:clients          sensor int   ESP-NOW sessions
+gateway:clients          sensor int   child sessions, ESP-NOW and TCP
 gateway:uplink           sensor bool  MQTT uplink connected
 gateway:rx_dropped       sensor int   ESP-NOW frames dropped (cumulative)
-gateway:msgs_from_local  sensor int   messages from ESP-NOW devices (cumulative)
+gateway:msgs_from_local  sensor int   messages from children (cumulative)
 gateway:msgs_from_remote sensor int   messages from the broker (cumulative)
 gateway:enabled          state  bool  the gateway service on/off
 gateway:espnow_paused    state  bool  ESP-NOW side paused (diagnostic)
@@ -186,16 +195,18 @@ stack's own status requests (reconnect, presence reassertion) republish this
 document. Its MQTT LWT has `online=false` and
 the current generation. `gateway/network` contains schema 1 identity,
 capabilities, radio (`channel`, `ssid`, `bssid`) and remote/local MQTT uplink
-readiness. `gateway/clients` is a schema 1 projection of `espDeviceManager`;
-it does not maintain another liveness table. Each client contains its MAC id,
-learned name, connected state, and LastWill topic, byte-array payload, and
-retained flag.
+readiness. `gateway/clients` is a schema 1 projection of the live session
+tables; it does not maintain another liveness table. Each client contains its MAC
+id, learned name, connected state, and LastWill topic, byte-array payload, and
+retained flag. With the TCP link compiled in, each also has a `transport`
+(`espnow` or `tcp`, the id of a TCP client being its client id), and
+`gateway/network` has `capabilities.tcp` and `tcp.port`.
 
 On MQTT connection the gateway synchronously publishes its locally-owned
 retained vault, current status, network state, and client snapshot before it
 subscribes to `#`. Consequently retained broker replay cannot precede the
 gateway-owned truth. A retained device status from MQTT is ignored while the
-same named device has a live authenticated ESP-NOW session.
+same named device has a live authenticated session.
 
 The gateway keeps its own `status` and `gateway/network` present for as long as
 it is connected. It sees an empty retained publish on either topic (a manual

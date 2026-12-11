@@ -9,6 +9,10 @@
 #if NM_GATEWAY_MQTT
 #include <Gateway/EspMqtt/espMqtt.h>
 #endif
+#if NM_GATEWAY_TCP
+#include <Gateway/Tcp/tcpIngress.h>
+#include <Network/EspNow/NightMareEspNow/macAddress.h>
+#endif
 #include <Core/Text.h>
 #include <ArduinoJson.h>
 #include "esp_timer.h"
@@ -84,9 +88,18 @@ bool mqttUp()
 #endif
 }
 
+bool tcpUp()
+{
+#if NM_GATEWAY_TCP
+    return g_tcpIngress.subscriberCount() > 0;
+#else
+    return false;
+#endif
+}
+
 const char *linkName()
 {
-    const bool local = espNowUp();
+    const bool local = espNowUp() || tcpUp();
     const bool remote = mqttUp();
     return local && remote ? "BRIDGED" : remote ? "REMOTE" : local ? "LOCAL" : "NONE";
 }
@@ -109,6 +122,40 @@ void addEspNow(JsonObject espnow)
 #endif
 }
 
+#if NM_GATEWAY_TCP
+void addTcp(JsonObject tcp)
+{
+    tcp["listening"] = tcpIngress_listening();
+    tcp["port"] = tcpIngress_port();
+    tcp["sessions"] = g_tcpIngress.sessionCount();
+    tcp["subscribers"] = g_tcpIngress.subscriberCount();
+}
+
+// The same fields as an ESP-NOW entry, plus where it connects from.
+void addTcpClients(JsonArray list, uint64_t nowMs)
+{
+    std::vector<NightMare::TcpLink::SessionInfo> sessions;
+    tcpIngress_snapshotSessions(sessions);
+    for (const NightMare::TcpLink::SessionInfo &session : sessions)
+    {
+        JsonObject entry = list.add<JsonObject>();
+        entry["mac"] = MacAddress(session.clientId).toString();
+        entry["name"] = session.name;
+        entry["cid"] = session.cid;
+        entry["state"] = "connected";
+        entry["suspended"] = false;
+        entry["subscriptions"] = session.subscriptions;
+        entry["rssi"] = nullptr;
+        entry["rtt_ms"] = nullptr;
+        entry["last_seen_s"] = nowMs > session.lastSeenMs ? (nowMs - session.lastSeenMs) / 1000 : 0;
+        entry["last_will"] = session.hasLastWill;
+        entry["disconnect_candidate"] = nowMs > session.lastSeenMs + 2 * NM_GATEWAY_TCP_HEARTBEAT_MS;
+        entry["transport"] = "tcp";
+        entry["ip"] = session.ip;
+    }
+}
+#endif
+
 void addMqtt(JsonObject mqtt)
 {
 #if NM_GATEWAY_MQTT
@@ -129,6 +176,9 @@ NightMareResults status(NightmareContext context)
     doc["id"] = GatewayState::id();
     doc["generation"] = GatewayState::generation();
     addEspNow(doc["espnow"].to<JsonObject>());
+#if NM_GATEWAY_TCP
+    addTcp(doc["tcp"].to<JsonObject>());
+#endif
     addMqtt(doc["mqtt"].to<JsonObject>());
     JsonObject vault = doc["vault"].to<JsonObject>();
     vault["count"] = NightMareGateway_vaultSize();
@@ -139,13 +189,14 @@ NightMareResults status(NightmareContext context)
 
 NightMareResults clients(NightmareContext context)
 {
-#if NM_GATEWAY_ESPNOW
-    std::vector<EspBrokerDeviceInfo> devices;
-    espBroker_snapshotDevices(devices);
+#if NM_GATEWAY_ESPNOW || NM_GATEWAY_TCP
     const uint64_t nowMs = static_cast<uint64_t>(esp_timer_get_time() / 1000);
 
     JsonDocument doc;
     JsonArray list = doc["clients"].to<JsonArray>();
+#if NM_GATEWAY_ESPNOW
+    std::vector<EspBrokerDeviceInfo> devices;
+    espBroker_snapshotDevices(devices);
     for (const EspBrokerDeviceInfo &device : devices)
     {
         JsonObject entry = list.add<JsonObject>();
@@ -166,7 +217,14 @@ NightMareResults clients(NightmareContext context)
         entry["last_seen_s"] = (nowMs - device.lastSeenMs) / 1000;
         entry["last_will"] = device.hasLastWill;
         entry["disconnect_candidate"] = device.disconnectCandidate;
+#if NM_GATEWAY_TCP
+        entry["transport"] = "espnow";
+#endif
     }
+#endif
+#if NM_GATEWAY_TCP
+    addTcpClients(list, nowMs);
+#endif
     return answer(doc, true, context);
 #else
     return refuse("unsupported", context);

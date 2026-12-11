@@ -279,6 +279,35 @@
 #ifndef NM_GATEWAY_MQTT
 #define NM_GATEWAY_MQTT NM_ENABLE_GATEWAY
 #endif
+// A second local side: nodes on the IP network connect over encrypted TCP
+// (spec/links/tcp.md, docs/modules/tcp-link.md). Opens a listening port. The
+// key is the ESP-NOW network key unless NightMareGatewayConfig gives another.
+#ifndef NM_GATEWAY_TCP
+#define NM_GATEWAY_TCP 0
+#endif
+#ifndef NM_GATEWAY_TCP_PORT
+#define NM_GATEWAY_TCP_PORT 7411
+#endif
+// Told to every TCP node in CONNACK; a session silent for three of them is
+// dropped and its Last Will published.
+#ifndef NM_GATEWAY_TCP_HEARTBEAT_MS
+#define NM_GATEWAY_TCP_HEARTBEAT_MS 15000
+#endif
+// Bytes one TCP session may have waiting to be sent before it is dropped as not
+// reading. It has to hold the retained replay of a "#" subscription. Only what
+// is waiting is allocated, from PSRAM when the board has any, else the smaller
+// _INTERNAL limit applies.
+#ifndef NM_GATEWAY_TCP_SEND_QUEUE
+#define NM_GATEWAY_TCP_SEND_QUEUE (256 * 1024)
+#endif
+#ifndef NM_GATEWAY_TCP_SEND_QUEUE_INTERNAL
+#define NM_GATEWAY_TCP_SEND_QUEUE_INTERNAL (24 * 1024)
+#endif
+// Longest the own task sleeps while TCP connections are open: their sockets do
+// not wake it.
+#ifndef NM_GATEWAY_TCP_POLL_MS
+#define NM_GATEWAY_TCP_POLL_MS 10
+#endif
 // 1: NightMareGateway_init() gives the gateway its own FreeRTOS task, woken as
 //    soon as an ESP-NOW frame or an MQTT message arrives.
 // 0: nothing runs the gateway except NightMareGateway_tick(), called from
@@ -431,6 +460,9 @@
 // device table belong to whoever ticks the gateway.
 #if NM_ENABLE_GATEWAY && NM_ENABLE_SCHEDULER && NM_SCHEDULER_OWN_TASK
 #error "NM_ENABLE_GATEWAY requires NM_SCHEDULER_OWN_TASK 0: jobs run in the gateway tick (MANUAL), not in a task of their own"
+#endif
+#if NM_GATEWAY_TCP && !NM_ENABLE_GATEWAY
+#error "NM_GATEWAY_TCP requires NM_ENABLE_GATEWAY"
 #endif
 #if NM_GATEWAY_TICK_MS < 1
 #error "NM_GATEWAY_TICK_MS must be at least 1"
