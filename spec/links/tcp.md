@@ -52,7 +52,13 @@ keyUp     = HMAC-SHA256(key, "NM-TCP-UP"   | context)  all 32 bytes, node to gat
 keyDown   = HMAC-SHA256(key, "NM-TCP-DOWN" | context)  all 32 bytes, gateway to node
 ```
 
-The gateway compares the proof in constant time. On a wrong proof it sends ERROR `AUTH_FAILED` and closes. It also closes a connection that has not authenticated within 5 s.
+The gateway compares the proof in constant time. On a wrong proof, or a `nsTag` that is not its namespace's, it sends ERROR `AUTH_FAILED` and closes. It also closes a connection that has not authenticated within 5 s.
+
+If the proof is right but there is no free session (and the `clientId` has none to replace), the gateway sends ERROR `REJECTED` and closes.
+
+An ERROR sent during the handshake, that is before CONNACK, is not encrypted.
+
+A node that wants to fill `via.gateway` in its status uses `ESP-NM-` followed by `gatewayId` as 12 uppercase hex digits.
 
 The node MUST decrypt CONNACK successfully before sending anything else. That proves the gateway holds the key.
 
@@ -88,7 +94,8 @@ What this gives: nobody without the network key can read, forge, alter, reorder 
 
 Error codes: 1 `AUTH_FAILED`, 2 `UNSUPPORTED_VERSION`, 3 `INVALID_SESSION`, 4 `INVALID_FRAME`, 5 `NOT_CONNECTED`, 6 `REJECTED` (a well-formed request refused, such as a full subscription table).
 
-- Topics are relative to the namespace (no `nm/<namespace>/` prefix) and at most **192** bytes. This differs from ESP-NOW, which packs the topic length into 6 bits.
+- Topics are relative to the namespace (no `nm/<namespace>/` prefix). With the prefix added they must still fit in **192** bytes (rule TOP-2); the gateway drops a publish that does not. This differs from ESP-NOW, which packs the topic length into 6 bits.
+- ERROR echoes the `messageId` of the frame it answers. `REJECTED` leaves the session open; every other error closes it.
 - A published topic has no wildcards. A subscribe filter may use MQTT's `+` and `#`.
 - Every session frame carries the `cid` from CONNACK.
 
@@ -97,7 +104,8 @@ Error codes: 1 `AUTH_FAILED`, 2 `UNSUPPORTED_VERSION`, 3 `INVALID_SESSION`, 4 `I
 - A session silent for 3 heartbeats (`heartbeatMs`, default 15000) is dropped.
 - A session that ends **without** DISCONNECT publishes its Last Will. DISCONNECT discards it.
 - A new session with the same `clientId` replaces the old one **without** publishing the old will. The old one is only replaced once the new one has authenticated.
-- On SUBSCRIBE the gateway sends the matching retained messages it holds.
+- On SUBSCRIBE the gateway sends the ACK, then the matching retained messages it holds, with the retained flag set. A message forwarded live has the flag clear, as in MQTT, so a live `set` is never mistaken for a retained one (rule SET-1).
+- A retained publish with an empty payload removes what was retained on that topic.
 - A message is never sent back to the session that published it.
 - A TCP session is an ingress like an ESP-NOW session: what it publishes reaches matching subscribers on every ingress and goes to the uplink.
 
