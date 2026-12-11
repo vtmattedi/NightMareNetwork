@@ -23,6 +23,7 @@ NAMESPACE = b"home"
 CONNECT, CHALLENGE, AUTH, CONNACK, DISCONNECT, PING, PONG = 1, 2, 3, 4, 5, 6, 7
 SUBSCRIBE, UNSUBSCRIBE, MESSAGE, LAST_WILL, ACK, ERROR = 8, 9, 10, 11, 12, 13
 AUTH_FAILED, INVALID_SESSION, INVALID_FRAME, REJECTED = 1, 3, 4, 6
+LONGEST = 192 - len("nm/home/")  # a topic must still fit with the prefix
 
 
 class Closed(Exception):
@@ -95,8 +96,12 @@ class Node(Raw):
         self.inbox = []
         nonce = os.urandom(8)
         tag = hashlib.sha256(namespace).digest()[:4] if namespace else b""
-        self.plain(CONNECT, nonce + struct.pack("<H", 0) + tag + self.client_id)
-        kind, _, _, data = self.read_plain()
+        message_id = self.plain(CONNECT, nonce + struct.pack("<H", 0) + tag + self.client_id)
+        kind, echoed, _, data = self.read_plain()
+        assert echoed == message_id
+        if kind == ERROR:
+            assert self.closed_within(2)
+            raise Refused(data[0])
         assert kind == CHALLENGE and len(data) == 14, (kind, data)
         gateway_nonce, gateway_id = data[:8], data[8:]
         context = (bytes([len(namespace)]) + namespace if namespace else b"")
@@ -109,7 +114,9 @@ class Node(Raw):
         self.down = AESGCM(digest(b"NM-TCP-DOWN"))
         message_id = self.plain(AUTH, digest(b"NM-AUTH")[:16])
         prefix, body = self.frame()
-        if body[3] == ERROR and len(body) == 11:
+        if body[3] == ERROR and len(body) == 11:  # unencrypted before CONNACK
+            assert struct.unpack("<H", body[:2])[0] == message_id and body[4:6] == bytes(2)
+            assert self.closed_within(2)
             raise Refused(body[10])
         kind, echoed, cid, data = self.open(prefix, body)
         assert kind == CONNACK and echoed == message_id and cid != 0
@@ -163,6 +170,13 @@ class Node(Raw):
                 continue
             assert echoed == message_id, (kind, echoed, message_id)
             return kind, data
+
+    def expect_fatal(self, kind, data, code, cid=None):
+        """An ERROR echoing the request, and then the connection closes."""
+        got, body = self.reply_to(self.send(kind, data, cid))
+        assert got == ERROR and body == bytes([code]), (got, body)
+        assert self.closed_within(2)
+        self.close()
 
     def expect_ack(self, kind, data):
         got, body = self.reply_to(self.send(kind, data))
@@ -238,12 +252,13 @@ def test_wrong_key(port):
 
 
 def test_wrong_namespace_and_version(port):
-    for namespace in (b"other", b""):
-        try:
-            Node(port, namespace=namespace)
-        except Closed:
-            continue
-        raise AssertionError("accepted namespace %r" % namespace)
+    refused(AUTH_FAILED, lambda: Node(port, namespace=b"other"))
+    # No namespace means protocol 0: the version byte is wrong, so no reply.
+    try:
+        Node(port, namespace=b"")
+    except Closed:
+        return
+    raise AssertionError("accepted protocol 0")
 
 
 def test_publish_subscribe_no_echo(port):
@@ -279,21 +294,31 @@ def test_one_copy_with_overlapping_filters(port):
 
 def test_retained(port):
     a = Node(port)
-    long_topic = "t3/" + "L" * 189
-    assert len(long_topic) == 192
+    long_topic = "t3/" + "L" * (LONGEST - 3)
     a.publish("t3/a/state", b"1", retained=True)
     a.publish("t3/b/state", b"2", retained=True)
     a.publish(long_topic, b"long", retained=True)
     a.publish("t3/c/state", b"not kept")
+    # One byte too long for the broker: dropped, silently.
+    a.publish(long_topic + "x", b"too long", retained=True)
     a.ping()
+    assert not a.inbox
     b = Node(port)
     b.subscribe("t3/#")
     got = sorted(b.receive() for _ in range(3))
     assert got == sorted([("t3/a/state", b"1", True), ("t3/b/state", b"2", True), (long_topic, b"long", True)])
     assert b.silent()
+    # Forwarded live, the retained flag is clear.
+    a.publish("t3/a/state", b"3", retained=True)
+    assert b.receive() == ("t3/a/state", b"3", False)
+    # Subscribing again replays: ACK first (expect_ack saw no message before it).
+    b.inbox.clear()
+    b.expect_ack(SUBSCRIBE, b"t3/a/state")
+    assert not b.inbox
+    assert b.receive() == ("t3/a/state", b"3", True)
     for topic in ("t3/a/state", "t3/b/state", long_topic):
         a.publish(topic, b"", retained=True)
-        assert b.receive()[1] == b""
+        assert b.receive() == (topic, b"", False)
     c = Node(port)
     c.subscribe("t3/#")
     assert c.silent()
@@ -317,11 +342,11 @@ def test_will_on_drop_not_on_disconnect(port):
     a = Node(port)
     a.will("t5/a/status", b"offline", retained=True)
     a.close()
-    assert watcher.receive() == ("t5/a/status", b"offline", True)
+    assert watcher.receive() == ("t5/a/status", b"offline", False)
     # The will was retained like any message.
     late = Node(port)
     late.subscribe("t5/a/status")
-    assert late.receive()[1] == b"offline"
+    assert late.receive() == ("t5/a/status", b"offline", True)
     late.publish("t5/a/status", b"", retained=True)
     assert watcher.receive()[1] == b""
 
@@ -336,6 +361,8 @@ def test_will_on_drop_not_on_disconnect(port):
     c.close()
     assert watcher.silent()
     refused(REJECTED, lambda: late.will("t5/+/status"))
+    refused(REJECTED, lambda: late.will("t" * (LONGEST + 1)))
+    late.ping()
     watcher.disconnect()
     late.disconnect()
 
@@ -463,24 +490,34 @@ def test_no_reply_to_forgery(port):
 
 def test_wrong_cid(port):
     node = Node(port)
-    node.send(PING, cid=(node.cid + 1) & 0xFFFF)
-    kind, _, data = node.next_frame()
-    assert kind == ERROR and data == bytes([INVALID_SESSION])
-    assert node.closed_within(2)
-    node.close()
+    node.expect_fatal(PING, b"", INVALID_SESSION, cid=(node.cid + 1) & 0xFFFF)
 
 
 def test_refusals_keep_the_session(port):
     node = Node(port)
     for bad in ("", "a/#/b", "a+", "x" * 193):
         refused(REJECTED, lambda: node.subscribe(bad))
-    for bad in ("a/+", "#", "", "x" * 193):
-        kind, data = node.reply_to(node.send(MESSAGE, message(bad, b"1", False)))
-        assert kind == ERROR and data == bytes([INVALID_FRAME]), (bad, kind, data)
-    kind, data = node.reply_to(node.send(CONNECT, bytes(20)))
-    assert kind == ERROR and data == bytes([INVALID_FRAME])
     node.ping()
     node.disconnect()
+
+
+def test_other_errors_close(port):
+    watcher = Node(port)
+    watcher.subscribe("t13")
+    for kind, data in (
+        (MESSAGE, message("a/+", b"1", False)),
+        (MESSAGE, message("#", b"1", False)),
+        (MESSAGE, message("", b"1", False)),
+        (MESSAGE, b"\x00\x0aab"),  # truncated
+        (LAST_WILL, b"\x00"),
+        (CONNECT, bytes(20)),
+        (99, b""),
+    ):
+        node = Node(port)
+        node.will("t13")
+        node.expect_fatal(kind, data, INVALID_FRAME)
+        assert watcher.receive()[0] == "t13", "an error ends the session, so the will goes out"
+    watcher.disconnect()
 
 
 def test_subscription_limit(port):

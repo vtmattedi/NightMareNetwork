@@ -42,6 +42,9 @@ struct ServerConfig
     size_t keyLength = 0;
     const char *nsId = ""; // empty: NM protocol 0
     size_t nsIdLength = 0;
+    // Longest relative topic a node may publish: MaxTopicLength less the
+    // "nm/<namespace>/" prefix the topic gets on the broker.
+    size_t maxTopicLength = MaxTopicLength;
     uint8_t gatewayId[ClientIdSize] = {}; // the gateway's base MAC
     uint32_t heartbeatMs = 15000;
     // Bytes a session may have waiting to be sent before it is dropped as not
@@ -114,8 +117,10 @@ private:
     void handlePublish(Session &session, const Header &header, const uint8_t *data);
     void handleLastWill(Session &session, const Header &header, const uint8_t *data);
     bool sendFrame(Session &session, FrameType type, uint16_t messageId, const uint8_t *data, size_t length);
+    // REJECTED leaves the session open; every other code ends it.
     void sendError(Session &session, uint16_t messageId, ErrorCode code);
-    bool sendMessage(Session &session, const Message &message);
+    // `retained` is the wire flag: set on a replay, clear on a live message.
+    bool sendMessage(Session &session, const Message &message, bool retained);
     uint8_t *reserve(Session &session, size_t size);
     void push(Session &session, uint8_t *frame, size_t size);
     void flush(Session &session);

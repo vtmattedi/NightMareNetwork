@@ -74,6 +74,8 @@ int main(int argc, char **argv)
     config.keyLength = strlen(argv[2]);
     config.nsId = ns;
     config.nsIdLength = strlen(ns);
+    // As the gateway does: the topic still fits once "nm/<ns>/" is in front.
+    config.maxTopicLength = MaxTopicLength - (config.nsIdLength != 0 ? strlen("nm//") + config.nsIdLength : 0);
     config.heartbeatMs = argc > 4 ? static_cast<uint32_t>(atoi(argv[4])) : 15000;
     config.sendQueueLimit = argc > 5 ? static_cast<size_t>(atol(argv[5])) : 256 * 1024;
     const uint8_t gatewayId[6] = {0x14, 0xc1, 0x9f, 0x2d, 0x84, 0x80};

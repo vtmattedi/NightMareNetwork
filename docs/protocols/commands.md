@@ -879,7 +879,9 @@ GATEWAY MQTT LINKDEBUG DISABLE
 `GATEWAY` alone is `GATEWAY GET`: `enabled`, `state`, `link`
 (`NONE`/`LOCAL`/`REMOTE`/`BRIDGED`), `id`, `generation`, and `espnow`, `mqtt`,
 `vault` and `trace` sections. A side that is not compiled in reports
-`{"supported":false}`, and its commands return `unsupported`.
+`{"supported":false}`, and its commands return `unsupported`. With the
+[TCP link](../modules/tcp-link.md) compiled in there is also a `tcp` section:
+`listening`, `port`, `sessions`, `subscribers`.
 
 `ENABLE`/`DISABLE` stop or restart the whole gateway (ESP-NOW sessions are
 dropped; devices reconnect). `ESPNOW PAUSE`/`RESUME` tear the ESP-NOW side down
@@ -890,7 +892,9 @@ shows when it took effect.
 
 `CLIENTS` lists ESP-NOW sessions: `mac`, `name` (learned from the device's
 `/status`), `cid`, `state`, `suspended`, `subscriptions`, `rssi`, `rtt_ms`,
-`last_seen_s`, `last_will` and `disconnect_candidate`.
+`last_seen_s`, `last_will` and `disconnect_candidate`. With the TCP link
+compiled in, its sessions follow, every entry has a `transport` (`espnow` or
+`tcp`), and a TCP one has its `ip` (`rssi` and `rtt_ms` are null).
 
 `TRACE` switches the per-hop log of `<device>/hardware` documents at runtime.
 `MQTT TEST` publishes `count` QoS 1 messages of `bytes` (defaults 1024 x 10,

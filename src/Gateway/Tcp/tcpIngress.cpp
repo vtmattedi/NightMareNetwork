@@ -4,6 +4,7 @@
 
 #include <Core/DeviceIdentity.h>
 #include <Core/Logs.h>
+#include <Core/TopicNamespace.h>
 #include <Gateway/GatewayStats.h>
 #include <Network/EspNow/NightMareEspNow/macAddress.h>
 #include "esp_heap_caps.h"
@@ -93,6 +94,7 @@ bool start()
     config.keyLength = s_keyLength;
     config.nsId = ns.c_str();
     config.nsIdLength = ns.length();
+    config.maxTopicLength = Tcp::MaxTopicLength - NightMare::TopicNamespace::prefixLength(NightMare::TopicRoot(), ns);
     config.heartbeatMs = NM_GATEWAY_TCP_HEARTBEAT_MS;
     config.sendQueueLimit = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ? NM_GATEWAY_TCP_SEND_QUEUE
                                                                            : NM_GATEWAY_TCP_SEND_QUEUE_INTERNAL;

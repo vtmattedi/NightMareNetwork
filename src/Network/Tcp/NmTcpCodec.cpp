@@ -1,5 +1,14 @@
+// ESP-IDF builds mbedTLS with its own configuration, which replaces GCM with the
+// hardware implementation under other symbol names. IDF components are told so
+// on the command line; a PlatformIO library is not, so say it here, before any
+// mbedTLS header is read.
+#if defined(ESP_PLATFORM) && !defined(MBEDTLS_CONFIG_FILE)
+#define MBEDTLS_CONFIG_FILE "mbedtls/esp_config.h"
+#endif
+
 #include "NmTcpCodec.h"
 #if NM_GATEWAY_TCP
+#include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
 #include <string.h>
 
@@ -62,6 +71,11 @@ void putFrameStart(const Header &header, uint8_t version, size_t length, uint8_t
 }
 
 constexpr size_t NonceSize = 12;
+
+mbedtls_gcm_context *gcm(uint8_t *storage)
+{
+    return reinterpret_cast<mbedtls_gcm_context *>(storage);
+}
 
 void makeNonce(uint64_t sequence, uint8_t nonce[NonceSize])
 {
@@ -155,25 +169,27 @@ bool encodePlain(const Header &header, uint8_t version, const uint8_t *data, uin
 
 Cipher::Cipher()
 {
-    mbedtls_gcm_init(&gcm_);
+    static_assert(sizeof(mbedtls_gcm_context) <= ContextSize, "enlarge Cipher::ContextSize");
+    static_assert(alignof(mbedtls_gcm_context) <= 8, "realign Cipher::context_");
+    mbedtls_gcm_init(gcm(context_));
 }
 
 Cipher::~Cipher()
 {
-    mbedtls_gcm_free(&gcm_); // zeroizes the context
+    mbedtls_gcm_free(gcm(context_)); // zeroizes the context
 }
 
 bool Cipher::init(const uint8_t key[KeySize])
 {
     clear();
-    ready_ = mbedtls_gcm_setkey(&gcm_, MBEDTLS_CIPHER_ID_AES, key, KeySize * 8) == 0;
+    ready_ = mbedtls_gcm_setkey(gcm(context_), MBEDTLS_CIPHER_ID_AES, key, KeySize * 8) == 0;
     return ready_;
 }
 
 void Cipher::clear()
 {
-    mbedtls_gcm_free(&gcm_);
-    mbedtls_gcm_init(&gcm_);
+    mbedtls_gcm_free(gcm(context_));
+    mbedtls_gcm_init(gcm(context_));
     sequence_ = 0;
     ready_ = false;
 }
@@ -188,7 +204,7 @@ bool Cipher::seal(const Header &header, uint8_t version, const uint8_t *data, ui
     makeNonce(sequence_, nonce);
     uint8_t *body = out + DataOffset;
     // mbedTLS wants valid pointers even for an empty payload.
-    if (mbedtls_gcm_crypt_and_tag(&gcm_, MBEDTLS_GCM_ENCRYPT, header.dataLength, nonce, sizeof(nonce), out, DataOffset,
+    if (mbedtls_gcm_crypt_and_tag(gcm(context_), MBEDTLS_GCM_ENCRYPT, header.dataLength, nonce, sizeof(nonce), out, DataOffset,
                                   header.dataLength != 0 ? data : body, body, TagSize, body + header.dataLength) != 0)
         return false;
     sequence_++;
@@ -207,7 +223,7 @@ Check Cipher::open(uint8_t *frame, size_t size, uint8_t version, Header &header)
     uint8_t nonce[NonceSize];
     makeNonce(sequence_, nonce);
     uint8_t *body = frame + DataOffset;
-    if (mbedtls_gcm_auth_decrypt(&gcm_, header.dataLength, nonce, sizeof(nonce), frame, DataOffset,
+    if (mbedtls_gcm_auth_decrypt(gcm(context_), header.dataLength, nonce, sizeof(nonce), frame, DataOffset,
                                  body + header.dataLength, TagSize, body, body) != 0)
         return Check::Forged;
     sequence_++;
@@ -313,7 +329,7 @@ bool decodeMessage(const uint8_t *data, size_t length, MessageView &out)
     if (length < 2)
         return false;
     const size_t topicLength = data[1];
-    if (topicLength > MaxTopicLength || length < 2 + topicLength)
+    if (length < 2 + topicLength)
         return false;
     out.retained = (data[0] & 0x01) != 0;
     out.topic = reinterpret_cast<const char *>(data + 2);

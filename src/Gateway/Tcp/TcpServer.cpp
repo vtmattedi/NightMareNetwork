@@ -127,6 +127,7 @@ bool Server::configure(const ServerConfig &config, const ServerHooks &hooks)
 {
     if (listening() || config.key == nullptr || config.keyLength < Auth::MinPskLength ||
         config.keyLength > Auth::MaxPskLength || config.nsIdLength > Auth::MaxNamespaceLength ||
+        config.maxTopicLength == 0 || config.maxTopicLength > MaxTopicLength ||
         hooks.publish == nullptr || hooks.retained == nullptr || hooks.nowMs == nullptr || hooks.random == nullptr ||
         hooks.allocate == nullptr || hooks.release == nullptr)
         return false;
@@ -297,9 +298,15 @@ void Server::sendError(Session &session, uint16_t messageId, ErrorCode code)
 {
     const uint8_t payload = static_cast<uint8_t>(code);
     sendFrame(session, FrameType::ERROR, messageId, &payload, sizeof(payload));
+    if (code != ErrorCode::REJECTED)
+        end(session,
+            code == ErrorCode::AUTH_FAILED       ? "authentication failed"
+            : code == ErrorCode::INVALID_SESSION ? "wrong cid"
+                                                 : "invalid frame",
+            true);
 }
 
-bool Server::sendMessage(Session &session, const Message &message)
+bool Server::sendMessage(Session &session, const Message &message, bool retained)
 {
     if (session.dead || !session.authenticated || !validPublishTopic(message.topic.data(), message.topic.size()))
         return false;
@@ -320,7 +327,7 @@ bool Server::sendMessage(Session &session, const Message &message)
     header.cid = session.cid;
     header.dataLength = static_cast<uint16_t>(length);
     uint8_t *data = frame + DataOffset;
-    if (!encodeMessage(message.persistent, message.topic.data(), message.topic.size(), message.payload.data(),
+    if (!encodeMessage(retained, message.topic.data(), message.topic.size(), message.payload.data(),
                        message.payload.size(), data, length) ||
         !session.down.seal(header, version(), data, frame, size))
     {
@@ -345,7 +352,7 @@ bool Server::deliver(const Message &message, const void *except)
         {
             if (NightMare::TopicMatches(message.topic, filter))
             {
-                any = sendMessage(*session, message) || any;
+                any = sendMessage(*session, message, false) || any;
                 break;
             }
         }
@@ -552,7 +559,9 @@ void Server::handleHandshake(Session &session)
         }
         if (namespaced && connect.nsTag != nsTag_)
         {
-            end(session, "another namespace", false);
+            LOG(TAG, "client refused: %s from %s is in another namespace", clientIdText(connect.clientId).c_str(),
+                session.ip.c_str());
+            sendError(session, header.messageId, ErrorCode::AUTH_FAILED);
             return;
         }
         Auth::setNamespace(session.context, nsId_, config_.nsIdLength);
@@ -587,7 +596,6 @@ void Server::authenticate(Session &session, uint16_t messageId)
         LOG(TAG, "client auth failed: %s from %s (wrong network key?)", clientIdText(session.clientId).c_str(),
             session.ip.c_str());
         sendError(session, messageId, ErrorCode::AUTH_FAILED);
-        end(session, "authentication failed", false);
         return;
     }
 
@@ -658,7 +666,6 @@ void Server::handleSession(Session &session)
     if (header.cid != session.cid)
     {
         sendError(session, header.messageId, ErrorCode::INVALID_SESSION);
-        end(session, "wrong cid", true);
         return;
     }
 
@@ -722,14 +729,25 @@ void Server::handleSubscribe(Session &session, const Header &header, const uint8
     {
         if (session.dead)
             break;
-        sendMessage(session, message);
+        sendMessage(session, message, true);
     }
 }
 
 void Server::handlePublish(Session &session, const Header &header, const uint8_t *data)
 {
     MessageView view;
-    if (!decodeMessage(data, header.dataLength, view) || !validPublishTopic(view.topic, view.topicLength))
+    if (!decodeMessage(data, header.dataLength, view))
+    {
+        sendError(session, header.messageId, ErrorCode::INVALID_FRAME);
+        return;
+    }
+    if (view.topicLength > config_.maxTopicLength)
+    {
+        LOG_WARNING(TAG, "%s: publish dropped, a %u byte topic does not fit (at most %u)", session.label().c_str(),
+                    (unsigned)view.topicLength, (unsigned)config_.maxTopicLength);
+        return;
+    }
+    if (!validPublishTopic(view.topic, view.topicLength))
     {
         sendError(session, header.messageId, ErrorCode::INVALID_FRAME);
         return;
@@ -756,7 +774,7 @@ void Server::handleLastWill(Session &session, const Header &header, const uint8_
     MessageView view;
     if (!decodeMessage(data, header.dataLength, view))
     {
-        sendError(session, header.messageId, ErrorCode::REJECTED);
+        sendError(session, header.messageId, ErrorCode::INVALID_FRAME);
         return;
     }
     if (view.topicLength == 0)
@@ -766,7 +784,7 @@ void Server::handleLastWill(Session &session, const Header &header, const uint8_
         sendFrame(session, FrameType::ACK, header.messageId, nullptr, 0);
         return;
     }
-    if (!validPublishTopic(view.topic, view.topicLength))
+    if (view.topicLength > config_.maxTopicLength || !validPublishTopic(view.topic, view.topicLength))
     {
         LOG_WARNING(TAG, "%s: Last Will refused, invalid topic", session.label().c_str());
         sendError(session, header.messageId, ErrorCode::REJECTED);

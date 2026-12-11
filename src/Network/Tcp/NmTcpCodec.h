@@ -13,7 +13,6 @@
 #if NM_GATEWAY_TCP
 #include <Network/EspNow/NightMareEspNow/Auth.h>
 #include <Network/EspNow/NightMareEspNow/Frame.h> // FrameType, ErrorCode
-#include <mbedtls/gcm.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -100,7 +99,10 @@ public:
     void setSequence(uint64_t sequence) { sequence_ = sequence; }
 
 private:
-    mbedtls_gcm_context gcm_;
+    // An mbedtls_gcm_context. It is opaque here because its layout depends on
+    // how mbedTLS was configured, which only NmTcpCodec.cpp arranges to see.
+    static constexpr size_t ContextSize = 512;
+    alignas(8) uint8_t context_[ContextSize];
     uint64_t sequence_ = 0;
     bool ready_ = false;
 };
@@ -179,7 +181,7 @@ struct MessageView
     size_t payloadLength = 0;
 };
 constexpr size_t messageSize(size_t topicLength, size_t payloadLength) { return 2 + topicLength + payloadLength; }
-// False if truncated or the topic is longer than MaxTopicLength.
+// False if truncated. The topic is not judged: see validPublishTopic().
 bool decodeMessage(const uint8_t *data, size_t length, MessageView &out);
 // Writes messageSize() bytes. False if the topic or the whole does not fit the
 // link's limits or `outSize`.
