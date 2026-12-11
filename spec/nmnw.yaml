@@ -68,7 +68,7 @@ documents:
       name: string          # label shown to people
       hardware: string
       timezone: string
-      via: object           # {transport, profile?, gateway?}; gateway is the next hop to the broker
+      via: object           # {transport?, profile?, gateway?}; gateway is the next hop to the broker
       kind: string          # "service" or "gateway"; absent for a plain device
       software: object      # since 1.1: {id, version?}; the program this node runs; online status only
       host: string          # since 1.1: address of the node publishing this one; only on hosted nodes

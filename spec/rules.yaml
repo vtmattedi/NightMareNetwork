@@ -60,7 +60,7 @@ VER-1: {level: MUST, text: "Nodes whose spec versions share a major number can t
 
 SW-1: {level: MUST, text: "A software id is 1-32 characters of a-z, 0-9 and -, starting with a letter, and is the same for every unit running that program."}
 SW-2: {level: SHOULD, text: "A node's online status says which software it runs: software.id, and software.version."}
-SW-3: {level: MUST, text: "A reader keeps the last software and types it saw when a later status leaves them out."}
+SW-3: {level: MUST, text: "A reader keeps the last software and types it saw when a later status leaves them out. An empty types list means the node has none. A node may also publish types in its info document."}
 
 HOST-1: {level: MUST, text: "A hosted node's status has host, the address of the node publishing it. A node that speaks for itself has none."}
 HOST-2: {level: MUST, text: "A hosted node's status has no software."}
