@@ -68,8 +68,7 @@ enum class NightMareDownlink : uint8_t
 };
 
 // The application's local web dashboard, if it has one. The gateway switches it
-// (gateway:web_dashboard) and publishes its address
-// (gateway:web_dashboard:url); a gateway without these hooks declares neither.
+// (gateway:web_dashboard); a gateway without these hooks declares no switch.
 // All three or none. Called from the gateway tick only.
 struct NightMareWebDashboard
 {

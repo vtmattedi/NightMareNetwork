@@ -10,8 +10,6 @@
 //   gateway:rx_dropped        ManagedSensor<int>   ESP-NOW frames dropped (cumulative)
 //   gateway:msgs_from_local   ManagedSensor<int>   messages from children (cumulative)
 //   gateway:msgs_from_remote  ManagedSensor<int>   messages from the broker (cumulative)
-//   gateway:web_dashboard:url ManagedSensor<string> where the dashboard is;
-//                                                   unavailable while it is not up
 //
 // The controls, all remembered across reboots:
 //   gateway:downlink:espnow   ManagedState<bool>   serve children over ESP-NOW

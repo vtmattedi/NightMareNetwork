@@ -135,7 +135,6 @@ gateway:msgs_from_remote  sensor int     messages from the broker (cumulative)
 gateway:downlink:espnow   state  bool    serve children over ESP-NOW
 gateway:downlink:tcp      state  bool    serve children over TCP
 gateway:web_dashboard     state  bool    the local web page
-gateway:web_dashboard:url sensor string  its address, e.g. http://192.168.1.20/
 gateway:hardware_trace    state  bool    per-hop trace of <device>/hardware
 ```
 
@@ -153,7 +152,6 @@ reboots and is on until someone turns it off. The same switches are
 ```text
 > gateway:downlink:espnow set false
 > gateway:web_dashboard set true
-> gateway:web_dashboard:url get
 ```
 
 **Downlinks.** A build declares one switch per downlink it has: without the TCP
@@ -182,8 +180,8 @@ config.webDashboard.url = dashboardUrl;       // "http://192.168.1.20/", or ""
 
 It runs while the switch is on and the station has an address, also while the
 gateway service is stopped. All three hooks are called from the gateway tick.
-`gateway:web_dashboard:url` is unavailable while the page is not running. An
-application without the hooks declares neither Resource.
+The page's address is not a Resource; `GATEWAY STATUS` and the serial log show
+it. An application without the hooks declares no switch.
 
 ## Closing and restarting
 

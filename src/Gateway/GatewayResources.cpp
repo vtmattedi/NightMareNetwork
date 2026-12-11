@@ -13,7 +13,6 @@
 #if NM_GATEWAY_TCP
 #include <Gateway/Tcp/tcpIngress.h>
 #endif
-#include <string>
 
 #ifndef NM_GATEWAY_STATUS_INTERVAL_MS
 #define NM_GATEWAY_STATUS_INTERVAL_MS 5000UL
@@ -32,7 +31,6 @@ ManagedState<bool> hardwareTrace("gateway:hardware_trace");
 ManagedState<bool> *downlinkEspNow = nullptr;
 ManagedState<bool> *downlinkTcp = nullptr;
 ManagedState<bool> *webDashboard = nullptr;
-ManagedSensor<std::string> *webDashboardUrl = nullptr;
 
 bool writeEspNow(ManagedState<bool> &, const bool &requested)
 {
@@ -92,7 +90,6 @@ void declare(bool espnow, bool tcp, bool web)
     {
         webDashboard = new ManagedState<bool>("gateway:web_dashboard");
         webDashboard->onWrite = writeWebDashboard;
-        webDashboardUrl = new ManagedSensor<std::string>("gateway:web_dashboard:url");
     }
 }
 
@@ -106,17 +103,7 @@ void tick()
         update(*downlinkTcp, NightMareGateway_downlinkEnabled(NightMareDownlink::TCP));
     update(hardwareTrace, NightMareGateway_hardwareTrace());
     if (webDashboard != nullptr)
-    {
         update(*webDashboard, NightMareGateway_webDashboardEnabled());
-        const std::string url = NightMareGateway_webDashboardUrl();
-        if (!url.empty())
-            update(*webDashboardUrl, url);
-        else if (webDashboardUrl->available())
-        {
-            webDashboardUrl->setValue(url);
-            webDashboardUrl->setAvailable(false);
-        }
-    }
 
     static bool sampled = false;
     static uint32_t lastMs = 0;
