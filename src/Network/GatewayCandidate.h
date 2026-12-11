@@ -35,8 +35,9 @@ bool GatewayCandidateProbable(const GatewayCandidateStatus &candidate,
                               MqttProfile requiredUplink,
                               const GatewayRadioContext &radio);
 
-// Consumes retained <gateway-id>/gateway/network announcements. False means
-// the message was not a gateway contract message or was malformed.
+// Consumes <gateway-id>/gateway/network announcements and gateway status: the
+// retained ones, and live ones from the gateway already known. False means the
+// message was not one of those or was malformed.
 bool GatewayCandidateHandleMessage(const std::string &topic, const std::string &payload,
                                    bool retained);
 GatewayCandidateStatus GatewayCandidateGet();

@@ -57,9 +57,20 @@ bool GatewayCandidateProbable(const GatewayCandidateStatus &candidate,
 bool GatewayCandidateHandleMessage(const std::string &topic, const std::string &payload, bool retained)
 {
     std::string topicId;
-    if (!retained)
-        return false;
     const bool network = topicGatewayId(topic, topicId);
+    if (!network)
+    {
+        if (!NightMare::Text::endsWith(topic, StatusSuffix) || topic.length() <= strlen(StatusSuffix))
+            return false;
+        topicId = NightMare::Text::slice(topic, 0, topic.length() - strlen(StatusSuffix));
+        if (NightMare::Text::indexOf(topicId, '/') >= 0)
+            return false;
+    }
+    // A gateway is discovered from what the broker retained. After that its
+    // live publications count too: they arrive without the retain flag, and
+    // ignoring them left a rebooted gateway "unknown" until this node reconnected.
+    if (!retained && GatewayCandidateGet().id != topicId)
+        return false;
     // A tombstoned announcement (a gateway that moved its address, an
     // operator's clear) withdraws that gateway as the candidate.
     if (network && payload.empty())
@@ -74,14 +85,6 @@ bool GatewayCandidateHandleMessage(const std::string &topic, const std::string &
         if (wasCurrent)
             OnConnectivityStateChanged();
         return true;
-    }
-    if (!network)
-    {
-        if (!NightMare::Text::endsWith(topic, StatusSuffix) || topic.length() <= strlen(StatusSuffix))
-            return false;
-        topicId = NightMare::Text::slice(topic, 0, topic.length() - strlen(StatusSuffix));
-        if (NightMare::Text::indexOf(topicId, '/') >= 0)
-            return false;
     }
     JsonDocument doc;
     if (deserializeJson(doc, payload) || doc["schema"].as<int>() != 1)
