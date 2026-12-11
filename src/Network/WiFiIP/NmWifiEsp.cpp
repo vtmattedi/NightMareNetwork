@@ -5,6 +5,7 @@
 
 #include <Core/Logs.h>
 #include <Network/WiFiRadio/NmWifiRadio.h>
+#include <Network/WiFiRadio/NmStaLink.h>
 #if NM_NETWORK_ESPNOW
 #include <Network/EspNow/NmEspNowConnection.h>
 #endif
@@ -562,17 +563,18 @@ NightMare::WiFiInfo WiFi_info()
     {
         int8_t power = 0;
         cachedPowerDbm = esp_wifi_get_max_tx_power(&power) == ESP_OK ? static_cast<float>(power) / 4.0f : 0.0f;
-        wifi_ap_record_t record = {};
         haveAp = info.state == NightMare::WiFiState::CONNECTED &&
-                 esp_wifi_sta_get_ap_info(&record) == ESP_OK;
-        if (haveAp)
-        {
-            cachedRssi = record.rssi;
-            cachedChannel = record.primary;
+                 NightMare::staAssociation(&cachedRssi, &cachedChannel);
+        // The access point's address is only read where the driver reads it
+        // safely (see NmStaLink.h); behind a co-processor it stays empty.
+#if !(defined(CONFIG_ESP_WIFI_REMOTE_ENABLED) && CONFIG_ESP_WIFI_REMOTE_ENABLED)
+        wifi_ap_record_t record = {};
+        cachedBssid[0] = '\0';
+        if (haveAp && esp_wifi_sta_get_ap_info(&record) == ESP_OK)
             snprintf(cachedBssid, sizeof(cachedBssid), "%02x:%02x:%02x:%02x:%02x:%02x",
                      record.bssid[0], record.bssid[1], record.bssid[2],
                      record.bssid[3], record.bssid[4], record.bssid[5]);
-        }
+#endif
         queried = true;
         queriedAtMs = nowMs();
     }
@@ -582,7 +584,8 @@ NightMare::WiFiInfo WiFi_info()
     {
         info.rssi = cachedRssi;
         info.channel = cachedChannel;
-        info.bssid = cachedBssid;
+        if (cachedBssid[0] != '\0')
+            info.bssid = cachedBssid;
     }
     xSemaphoreGive(radioQueryMutex);
     return info;

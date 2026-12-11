@@ -8,6 +8,7 @@
 #include "NightMareEspNow/Radio.h"
 #include "Core/Logs.h"
 #include "Core/DeviceIdentity.h"
+#include "../WiFiRadio/NmStaLink.h"
 #include <esp_now.h>
 #include <esp_timer.h>
 #include <esp_wifi.h>
@@ -711,8 +712,7 @@ namespace NightMare::EspNowClient
             wifi_config_t config = {};
             if (esp_wifi_get_config(WIFI_IF_STA, &config) == ESP_OK && config.sta.ssid[0] != '\0')
                 return false;
-            wifi_ap_record_t ap;
-            return esp_wifi_sta_get_ap_info(&ap) != ESP_OK;
+            return !NightMare::staAssociation();
         }
 
         // Whether the search should step through channels (no AP pins the radio, none is fixed).
