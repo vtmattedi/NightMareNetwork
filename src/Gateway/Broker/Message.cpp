@@ -2,6 +2,7 @@
 #if NM_ENABLE_GATEWAY
 #include <Gateway/Broker/Message.h>
 #include <Gateway/Broker/Topic.h>
+#include <Core/TopicFilter.h>
 #include <algorithm>
 #include <utility>
 
@@ -11,6 +12,13 @@ namespace NightMare
     {
         constexpr uint8_t RetainedFlag = 0x80;
         constexpr uint8_t TopicLengthMask = 0x3F;
+        // The vault serves every link, so it takes the longest topic any of
+        // them carries. A replay over ESP-NOW skips what does not fit there.
+#if NM_GATEWAY_TCP
+        constexpr size_t MaxRetainedTopicLength = MaxTopicFilterLength; // 192, TCP's
+#else
+        constexpr size_t MaxRetainedTopicLength = MaxTopicLength;
+#endif
     }
 
     Message Message::fromTopicAndPayload(const std::string &topic, const std::vector<uint8_t> &payload, bool persistent, Direction direction)
@@ -73,7 +81,7 @@ namespace NightMare
 
     bool MessageVault::retainMessage(const std::string &topic, const std::vector<uint8_t> &payload, uint32_t payload_length, Direction direction, uint64_t nowMs)
     {
-        if (!isValidPublishTopic(topic))
+        if (!isValidPublishTopic(topic, MaxRetainedTopicLength))
             return false;
 
         std::lock_guard<std::mutex> guard(lock_);

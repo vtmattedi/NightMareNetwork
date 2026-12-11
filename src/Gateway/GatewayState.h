@@ -2,7 +2,7 @@
 
 #include <string>
 #include <vector>
-#include <Gateway/EspNow/espBroker.h>
+#include <Gateway/GatewayIngress.h>
 
 namespace GatewayState
 {
@@ -16,5 +16,5 @@ std::string networkTopic();
 std::string clientsTopic();
 std::string statusJson(bool online);
 std::string networkJson(bool online);
-std::string clientsJson(const std::vector<EspBrokerDeviceInfo> &devices);
+std::string clientsJson(const std::vector<GatewayChild> &children);
 }

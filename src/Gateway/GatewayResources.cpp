@@ -10,6 +10,9 @@
 #include <Gateway/EspNow/espBroker.h>
 #endif
 #include <Gateway/Uplink/GatewayUplink.h>
+#if NM_GATEWAY_TCP
+#include <Gateway/Tcp/tcpIngress.h>
+#endif
 
 #ifndef NM_GATEWAY_STATUS_INTERVAL_MS
 #define NM_GATEWAY_STATUS_INTERVAL_MS 5000UL
@@ -93,11 +96,14 @@ void tick()
     sampled = true;
     lastMs = now;
 
+    size_t sessions = 0;
 #if NM_GATEWAY_ESPNOW
-    update(clients, static_cast<int>(espBroker_deviceCount()));
-#else
-    update(clients, 0);
+    sessions += espBroker_deviceCount();
 #endif
+#if NM_GATEWAY_TCP
+    sessions += g_tcpIngress.sessionCount();
+#endif
+    update(clients, static_cast<int>(sessions));
     update(uplink, NightMareGateway_uplinkConnected());
     update(rxDropped, counter(g_gatewayStats.espnowRxDropped));
     update(msgsFromLocal, counter(g_gatewayStats.msgsFromLocal));

@@ -12,8 +12,9 @@ namespace NightMare
 
 /// @brief Validates if a given topic string is valid for publishing in the Nightmare Gateway system.
 /// @param topic The topic string to validate
+/// @param maxLength The longest the link carrying it allows; ESP-NOW's by default
 /// @return true if the topic is valid for publishing, false otherwise
-bool isValidPublishTopic(std::string_view topic);
+bool isValidPublishTopic(std::string_view topic, size_t maxLength = NightMare::MaxTopicLength);
 
 
 /// @brief Validates if a given topic string is valid for subscribing in the Nightmare Gateway system.

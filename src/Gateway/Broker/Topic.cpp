@@ -3,9 +3,9 @@
 #include <Gateway/Broker/Topic.h>
 #include <Core/TopicFilter.h>
 
-bool isValidPublishTopic(std::string_view topic)
+bool isValidPublishTopic(std::string_view topic, size_t maxLength)
 {
-    if (topic.empty() || topic.size() > NightMare::MaxTopicLength)
+    if (topic.empty() || topic.size() > maxLength)
         return false;
 
     for (char c : topic)

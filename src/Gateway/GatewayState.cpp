@@ -4,6 +4,9 @@
 
 #include <Gateway/EspNow/espBroker.h>
 #include <Gateway/Uplink/GatewayUplink.h>
+#if NM_GATEWAY_TCP
+#include <Gateway/Tcp/tcpIngress.h>
+#endif
 #include "cJSON.h"
 #include "esp_random.h"
 #include "esp_wifi.h"
@@ -104,6 +107,11 @@ std::string networkJson(bool online)
 #endif
     cJSON_AddBoolToObject(capabilities, "mqtt_bridge_remote", remoteBridge);
     cJSON_AddBoolToObject(capabilities, "mqtt_bridge_local", localBridge);
+#if NM_GATEWAY_TCP
+    cJSON_AddBoolToObject(capabilities, "tcp", online && tcpIngress_listening());
+    cJSON *tcp = cJSON_AddObjectToObject(root, "tcp");
+    cJSON_AddNumberToObject(tcp, "port", tcpIngress_port());
+#endif
 
     wifi_ap_record_t ap = {};
     const bool associated = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
@@ -125,24 +133,27 @@ std::string networkJson(bool online)
     return render(root);
 }
 
-std::string clientsJson(const std::vector<EspBrokerDeviceInfo> &devices)
+std::string clientsJson(const std::vector<GatewayChild> &children)
 {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "schema", 1);
     cJSON_AddStringToObject(root, "id", id().c_str());
     cJSON_AddStringToObject(root, "generation", generation().c_str());
     cJSON *clients = cJSON_AddArrayToObject(root, "clients");
-    for (const EspBrokerDeviceInfo &device : devices)
+    for (const GatewayChild &child : children)
     {
         cJSON *entry = cJSON_CreateObject();
-        cJSON_AddStringToObject(entry, "id", device.mac.c_str());
-        cJSON_AddStringToObject(entry, "name", device.name.c_str());
-        cJSON_AddBoolToObject(entry, "connected", device.state == NightMare::SessionState::CONNECTED && !device.suspended);
+        cJSON_AddStringToObject(entry, "id", child.id.c_str());
+        cJSON_AddStringToObject(entry, "name", child.name.c_str());
+        cJSON_AddBoolToObject(entry, "connected", child.connected);
+#if NM_GATEWAY_TCP
+        cJSON_AddStringToObject(entry, "transport", child.transport);
+#endif
         cJSON *will = cJSON_AddObjectToObject(entry, "last_will");
-        cJSON_AddStringToObject(will, "topic", device.lastWillTopic.c_str());
-        cJSON_AddBoolToObject(will, "retained", device.lastWillRetained);
+        cJSON_AddStringToObject(will, "topic", child.lastWillTopic.c_str());
+        cJSON_AddBoolToObject(will, "retained", child.lastWillRetained);
         cJSON *payload = cJSON_AddArrayToObject(will, "payload");
-        for (uint8_t byte : device.lastWillPayload)
+        for (uint8_t byte : child.lastWillPayload)
             cJSON_AddItemToArray(payload, cJSON_CreateNumber(byte));
         cJSON_AddItemToArray(clients, entry);
     }

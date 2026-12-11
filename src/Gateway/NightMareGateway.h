@@ -39,6 +39,17 @@ struct NightMareEspNowConfig
     size_t pskLength = 0;
 };
 
+// The TCP ingress (NM_GATEWAY_TCP, docs/modules/tcp-link.md).
+struct NightMareTcpConfig
+{
+    // The network key TCP nodes hold, 16..64 bytes; copied like the ESP-NOW
+    // one. Null: espnowConfig.psk, which is what the protocol expects of one
+    // namespace.
+    const uint8_t *key = nullptr;
+    size_t keyLength = 0;
+    uint16_t port = NM_GATEWAY_TCP_PORT;
+};
+
 // Which broker the uplink reaches, as NightMare devices read it in the gateway
 // announcement (uplinks.remote_mqtt / uplinks.local_mqtt).
 enum class NightMareGatewayUplink : uint8_t
@@ -72,8 +83,8 @@ enum class NightMareGatewayTickMode : uint8_t
 enum class NightMareGatewayLink : uint8_t
 {
     NONE,
-    LOCAL,   // ESP-NOW devices subscribed, no MQTT uplink
-    REMOTE,  // MQTT uplink, no ESP-NOW devices
+    LOCAL,   // children (ESP-NOW or TCP) subscribed, no MQTT uplink
+    REMOTE,  // MQTT uplink, no children
     BRIDGED, // both
 };
 
@@ -83,7 +94,9 @@ struct NightMareGatewayConfig
     bool espnowBroker = NM_GATEWAY_ESPNOW;
     bool mqttClient = NM_GATEWAY_MQTT;
     bool mqttBroker = true; // not implemented yet do not implent.
+    bool tcpServer = NM_GATEWAY_TCP; // needs ipReady: it opens its port once there is an address
     NightMareEspNowConfig espnowConfig;
+    NightMareTcpConfig tcpConfig;
     NightMareMqttConfig mqttConfig;
     // Whether the Wi-Fi driver is started (all ESP-NOW needs) and whether the
     // station has an address (needed by mqttClient). With the library's Wi-Fi
@@ -114,8 +127,9 @@ enum class NightMareGatewayState : uint8_t
 // Bind the application's Resources first: this runs startNightMareESP(), on
 // the gateway task in TASK mode or on the caller in MANUAL mode. False when the
 // config is unusable (espnowBroker without a valid PSK, mqttClient without a
-// host or ipReady, no radioReady, a side that is not compiled in), the task
-// cannot start, or it was already initialized.
+// host or ipReady, tcpServer without a valid key or ipReady, no radioReady, a
+// side that is not compiled in), the task cannot start, or it was already
+// initialized.
 bool NightMareGateway_init(const NightMareGatewayConfig &config);
 
 // One pass of the gateway and of NightMare (tickNightMareESP()). MANUAL mode
@@ -155,7 +169,7 @@ NightMareGatewayState NightMareGateway_state();
 const char *NightMareGateway_stateName(NightMareGatewayState state);
 
 // Publishes a gateway-originated message to everyone: the MQTT broker (when
-// connected) and every connected ESP-NOW device that has at least one
+// connected) and every connected child (ESP-NOW or TCP) that has at least one
 // subscription filter matching the topic. Retains it in the vault if flagged
 // persistent. Must be called from the gateway tick (it walks the device
 // table). True if it reached at least one side (a local send, or queued for MQTT).
