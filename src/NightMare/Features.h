@@ -60,6 +60,17 @@
 #ifndef NM_FIRMWARE_VERSION
 #define NM_FIRMWARE_VERSION "unspecified"
 #endif
+// Which program this is, as opposed to which board it runs on: "sherlock", "holmes".
+// Published in status and info so others can find every node running it. 1-32 characters
+// of [a-z0-9-] starting with a letter; keep it stable, consumers match on it. Empty
+// publishes nothing.
+#ifndef NM_SOFTWARE_ID
+#define NM_SOFTWARE_ID ""
+#endif
+// Optional name for people: "Sherlock".
+#ifndef NM_SOFTWARE_NAME
+#define NM_SOFTWARE_NAME ""
+#endif
 #ifndef NM_ENABLE_SCHEDULER
 #define NM_ENABLE_SCHEDULER 1
 #endif

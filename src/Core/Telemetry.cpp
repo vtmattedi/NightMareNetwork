@@ -779,6 +779,14 @@ TelemetryResult TelemetryService::getInfo(InfoType type) const
         appendIdentity(doc["identity"].to<JsonObject>());
         appendHardware(doc["hardware"].to<JsonObject>());
         appendBuild(doc["build"].to<JsonObject>());
+        if (NightMare::softwareId()[0] != '\0')
+        {
+            JsonObject software = doc["software"].to<JsonObject>();
+            software["id"] = NightMare::softwareId();
+            if (NightMare::softwareName()[0] != '\0')
+                software["name"] = NightMare::softwareName();
+            software["version"] = NightMare::firmwareVersion();
+        }
         appendBoot(doc["boot"].to<JsonObject>());
         appendOta(doc["ota"].to<JsonObject>());
         break;

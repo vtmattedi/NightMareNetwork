@@ -1,6 +1,7 @@
 #include <NightMare/Features.h>
 #if NM_ENABLE_NETWORK
 
+#include <Core/FirmwareVersion.h>
 #include "NmConnection.h"
 #include "NmConnectionInternal.h"
 #include "NmRoutingPolicy.h"
@@ -1212,6 +1213,15 @@ namespace NightMare
         doc["hardware"] = gDeviceIdentity.getHardwareSignature();
         doc["timezone"] = gDeviceIdentity.getTimezone();
         doc["online"] = online;
+        // Only in the online document: the offline one is the Last Will, which over
+        // ESP-NOW has to fit a single frame. Readers keep what they last saw, and
+        // /info carries it too.
+        if (online && current && softwareId()[0] != '\0')
+        {
+            JsonObject software = doc["software"].to<JsonObject>();
+            software["id"] = softwareId();
+            software["version"] = firmwareVersion();
+        }
         if (via != ConnectionType::AUTO)
         {
             JsonObject route = doc["via"].to<JsonObject>();

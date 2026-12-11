@@ -104,6 +104,35 @@ integration it represents. For example, a vacuum bridge can report `online: fals
 when the robot is unreachable and still answer controlled-console and Config
 requests while its own MQTT connection stays up. Its Last Will stays offline.
 
+### Software identity
+
+Which program a node runs, as opposed to which board it runs on. Two boards running Sherlock
+are one software and two nodes. Declare it in the project:
+
+```cpp
+// include/NightMareConfig.h
+#define NM_SOFTWARE_ID "sherlock"
+#define NM_SOFTWARE_NAME "Sherlock" // optional
+```
+
+The id is 1-32 characters of `[a-z0-9-]` starting with a letter. Keep it stable: consumers
+match on it. The version is the firmware version.
+
+The **online** status then carries:
+
+```json
+"software": { "id": "sherlock", "version": "1.0.5" }
+```
+
+and `info` carries the same object, with `name` when set. The offline status and the Last Will
+leave it out, because over ESP-NOW the Last Will has to fit one 240-byte frame. A reader keeps
+the last software it saw for a node; an `info` document without `software` means the node
+declares none.
+
+Software that is not firmware (a bridge, a script) publishes the same object, and gives
+`hardware` a value that is unique to the unit it stands for, such as `XIAOMI-<MAC>`. The model
+name belongs in `info.hardware.board`.
+
 ## Status and Last Will
 
 The MQTT client installs an offline Last Will for the current device's status topic.

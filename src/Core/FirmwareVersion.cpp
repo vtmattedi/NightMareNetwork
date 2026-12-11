@@ -10,7 +10,38 @@
 
 #include "FirmwareVersion.h"
 
+namespace
+{
+constexpr bool validSoftwareId(const char *id)
+{
+    if (id[0] == '\0')
+        return true;
+    if (!(id[0] >= 'a' && id[0] <= 'z'))
+        return false;
+    int i = 0;
+    for (; id[i] != '\0'; ++i)
+    {
+        const char c = id[i];
+        if (i >= 32 || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+            return false;
+    }
+    return true;
+}
+static_assert(validSoftwareId(NM_SOFTWARE_ID),
+              "NM_SOFTWARE_ID must be empty or 1-32 characters of [a-z0-9-] starting with a letter");
+}
+
 const char *NightMare::firmwareVersion()
 {
     return NM_FIRMWARE_VERSION;
+}
+
+const char *NightMare::softwareId()
+{
+    return NM_SOFTWARE_ID;
+}
+
+const char *NightMare::softwareName()
+{
+    return NM_SOFTWARE_NAME;
 }

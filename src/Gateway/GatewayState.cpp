@@ -8,6 +8,7 @@
 #include "esp_random.h"
 #include "esp_wifi.h"
 #include <Core/DeviceIdentity.h>
+#include <Core/FirmwareVersion.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -45,6 +46,12 @@ void addIdentity(cJSON *root, bool online)
     cJSON_AddStringToObject(root, "id", gatewayId.c_str());
     cJSON_AddStringToObject(root, "kind", "gateway");
     cJSON_AddBoolToObject(root, "online", online);
+    if (online && NightMare::softwareId()[0] != '\0')
+    {
+        cJSON *software = cJSON_AddObjectToObject(root, "software");
+        cJSON_AddStringToObject(software, "id", NightMare::softwareId());
+        cJSON_AddStringToObject(software, "version", NightMare::firmwareVersion());
+    }
     cJSON_AddStringToObject(root, "generation", bootGeneration.c_str());
 }
 }
