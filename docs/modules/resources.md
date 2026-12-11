@@ -165,6 +165,21 @@ Resource's topics, retained state and backend history follow its name, and a
 Config's saved value is stored under its name, so a renamed Config starts again
 from its firmware default.
 
+## The `problem` convention
+
+A device that can need a person (a stuck robot, a full tank) declares a String
+Sensor named `problem` or `<group>:problem`, for example `vacuum:problem`.
+
+- Its Value is `none` while all is well, and otherwise one plain sentence saying
+  what is wrong, written for the person who has to fix it.
+- Publish `none`, not an empty string: an empty payload withdraws the Value
+  (see [Empty payload rule](#empty-payload-rule)).
+
+The backend sends a notification when the Value changes to a new sentence.
+Consumers need nothing beyond reading the Sensor.
+
+---
+
 ## Why declare before `startNightMareESP()`
 
 The normal order is:
