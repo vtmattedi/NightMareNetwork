@@ -66,6 +66,7 @@ void mqtt_configure(const NightMareMqttConfig &config)
 #define PUBLISHER_PRIORITY 4
 static QueueHandle_t s_outbound = NULL; // NightMare::Message*; NULL is the "session connected" marker
 static std::atomic<uint32_t> s_dropped{0};
+static std::atomic<int> s_queued{0}; // accepted by mqtt_publish(), not yet handled by the publisher task
 
 // MQTT 5 brokers cap unacknowledged QoS1 publishes (Receive Maximum; 10 on the
 // broker in use) and esp-mqtt refuses to send past it. PUBACKs are read by the
@@ -708,6 +709,7 @@ static void publisher_task(void *)
             HW_TRACE("mqtt tx '%s' %u B retain=%d id=%d", message->topic.c_str(), (unsigned)message->payload.size(),
                      (int)message->persistent, id);
         delete message;
+        s_queued.fetch_sub(1);
 
         const uint32_t dropped = s_dropped.load();
         if (dropped != reportedDrops && uxQueueMessagesWaiting(s_outbound) == 0)
@@ -814,8 +816,10 @@ bool mqtt_publish(NightMare::Message message)
             HW_TRACE("mqtt queue '%s' DROPPED: no memory for the envelope", topic.c_str());
         return false;
     }
+    s_queued.fetch_add(1); // before sending: the publisher can take it at once
     if (xQueueSend(s_outbound, &copy, 0) != pdTRUE)
     {
+        s_queued.fetch_sub(1);
         delete copy;
         s_dropped.fetch_add(1);
         if (trace)
@@ -848,10 +852,25 @@ static bool publishMessage(NightMare::Message message)
     return mqtt_publish(std::move(message));
 }
 
+// Nothing queued and nothing waiting for its PUBACK.
+static bool flush(uint32_t timeoutMs)
+{
+    const TickType_t started = xTaskGetTickCount();
+    while (s_connected.load(std::memory_order_acquire))
+    {
+        if (s_queued.load() <= 0 && s_inflight.load() <= 0)
+            return true;
+        if (xTaskGetTickCount() - started >= pdMS_TO_TICKS(timeoutMs))
+            break;
+        vTaskDelay(POLL_TICKS);
+    }
+    return false;
+}
+
 const GatewayUplink &mqtt_uplink(void)
 {
     static const GatewayUplink uplink = {
-        "mqtt", mqtt_init, mqtt_stop, mqtt_is_connected, publishMessage, acceptFilter, acceptFilter, 0,
+        "mqtt", mqtt_init, mqtt_stop, mqtt_is_connected, publishMessage, acceptFilter, acceptFilter, 0, flush,
     };
     return uplink;
 }

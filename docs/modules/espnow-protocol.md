@@ -66,6 +66,7 @@ travels inside a session (topics, retained flag, last will) is unchanged, and
 | 3  | AUTH        | client → gateway    | 0 | `AuthPayload` (16) | no |
 | 4  | CONNACK     | gateway → client    | new cid | `ConnAckPayload` (6) | no |
 | 5  | DISCONNECT  | client → gateway    | cid | — | yes |
+| 5  | DISCONNECT  | gateway → client    | cid | `GoodbyePayload` (11), [below](#goodbye-the-gateway-ends-a-session) | yes |
 | 6  | PING        | client → gateway    | cid | — | yes |
 | 7  | PONG        | gateway → client    | cid | — | yes |
 | 8  | SUBSCRIBE   | client → gateway    | cid | topic filter | yes |
@@ -75,6 +76,7 @@ travels inside a session (topics, retained flag, last will) is unchanged, and
 | 12 | ACK         | gateway → client    | cid | — | yes |
 | 13 | ERROR       | gateway → client    | any | `[ErrorCode]` (1) | if a session key is installed |
 | 14 | FORWARD     | reserved (R1 relay) | cid | `[clientMac:6][inner frame]`, see below | yes |
+| 15 | BUSY        | gateway → client    | 0 | `BusyPayload` (3), [below](#busy-the-gateway-cannot-serve-a-device-now) | no |
 
 Replies echo the request's `messageId`: CHALLENGE echoes CONNECT, CONNACK
 echoes AUTH, PONG echoes PING, and ACK/ERROR echo the frame they answer.
@@ -90,7 +92,8 @@ echoes AUTH, PONG echoes PING, and ACK/ERROR echo the frame they answer.
   fragmented;
 - the cid rule for the type: handshake types carry `0`, CONNACK and session
   types carry a non-zero cid, and ERROR may carry either;
-- exact payload size for fixed-size types.
+- exact payload size for fixed-size types; DISCONNECT is either empty or
+  exactly a `GoodbyePayload`.
 
 Anything else is dropped. The gateway answers a bad frame only when it comes
 from a MAC that holds a session.
@@ -323,8 +326,9 @@ The client sends a PING each interval. It declares the session lost after
 session (cid 0, plaintext peer), forgets the gateway and searches again.
 
 The gateway drops a CONNECTED session after 4 heartbeat intervals of silence
-and publishes its last will. A DISCONNECT, or a new CONNECT from the same MAC,
-ends a session without the will.
+and publishes its last will. A device's DISCONNECT, or a new CONNECT from the
+same MAC, ends a session without the will. A gateway that ends sessions on
+purpose says so first, see [goodbye](#goodbye-the-gateway-ends-a-session).
 
 On `ERROR INVALID_SESSION` or `NOT_CONNECTED` from its gateway, a client in a
 session starts a new handshake at once. The gateway sends these only when it
@@ -336,6 +340,120 @@ exact MAC of its selected gateway; if the generation differs, it leaves
 CONNECTED and starts a full authenticated handshake immediately. A legacy
 gateway without a beacon generation, or a missed beacon, still recovers via
 `missedBeforeLost` unanswered PINGs as the fallback.
+
+## Goodbye: the gateway ends a session
+
+A gateway that is about to stop serving ESP-NOW on purpose tells every device
+first, so a device searches (or fails over to its other transport) at once
+instead of after three missed heartbeats. That happens when the ESP-NOW
+downlink is switched off, on `GATEWAY DISABLE`, and on any `esp_restart()`
+(`REBOOT`, an OTA update). A crash or a power cut says nothing; heartbeats cover
+those.
+
+`GoodbyePayload`, 11 bytes, packed, little-endian:
+
+| Offset | Field | Type | Meaning |
+|-------:|-------|------|---------|
+| 0 | `reason`      | `uint8_t`    | below |
+| 1 | `retryAfterS` | `uint16_t`   | seconds to leave this gateway alone |
+| 3 | `tag`         | `uint8_t[8]` | proof that it comes from this session's gateway |
+
+| Reason | Name | `retryAfterS` sent |
+|-------:|------|-------------------:|
+| 0 | UNSPECIFIED | |
+| 1 | DOWNLINK_OFF | 10 |
+| 2 | RESTARTING | 3 |
+| 3 | STOPPING | 10 |
+| 4 | SESSIONS_FULL | 30 (BUSY only) |
+
+The gateway, in order:
+
+1. publishes the Last Will of every connected session, and forgets it;
+2. waits (at most 1 s) for the uplink to confirm the broker has them;
+3. sends DISCONNECT to every session, again if the radio got no acknowledgment
+   (three sends at most);
+4. drops the sessions and their peers, and listens 300 ms more, answering
+   [BUSY](#busy-the-gateway-cannot-serve-a-device-now) to anyone who asks to
+   connect;
+5. leaves the radio, and republishes `gateway/clients` without them.
+
+A device accepts it only in a session (SECURING or CONNECTED), from its
+gateway's MAC, with its cid and a tag that verifies. It then drops the session,
+sends nothing back, ignores that gateway's beacons and challenges for
+`retryAfterS` (60 s at most), and searches. Another gateway may take it
+meanwhile.
+
+### What happens to the Last Wills
+
+The gateway publishes them. A device gives the gateway a will only while ESP-NOW
+is its transport, so when the gateway stops serving ESP-NOW, that device really
+has become unreachable through it: leaving `online: true` retained upstream
+would be wrong for as long as nobody else corrects it, and a device with no
+other way to the network could never correct it. The device cannot publish the
+will itself either, since its only path is the one being closed.
+
+The order is what keeps this right for a device that does have another way. The
+will reaches the broker **before** the device is told to leave, so whatever the
+device publishes afterwards, over MQTT or through another gateway, is newer than
+the will and wins. The other order would let a late `offline` overwrite the new
+`online`. The price is that such a device shows offline for the seconds the
+move takes, which is what happened.
+
+The will is forgotten once published, and `gateway/clients` is republished
+without the sessions, so another gateway's recovery does not apply it again when
+this one later goes offline.
+
+### Why the tag
+
+ESP-IDF's receive callback does not say whether a frame arrived encrypted (see
+[known limits](#known-limits)), so "it came on the encrypted session" cannot be
+checked, and MAC and cid are both visible on the air. Without more, anyone in
+range could send a plaintext DISCONNECT and drop a device. So the gateway proves
+it holds the session's secret:
+
+```
+byeKey = first16(HMAC-SHA256(PSK, "NM-BYEK" | context))    both ends, at CONNACK
+tag    = first8(HMAC-SHA256(byeKey, "NM-BYE" | cid(2) | reason(1) | retryAfterS(2)))
+```
+
+`context` is exactly what follows the label in the LMK derivation, namespace and
+both nonces included, so `byeKey` is new for every session. A captured goodbye
+is worthless against any other session, even one that got the same cid. The
+frame is encrypted as well; the tag is what the receiver can check.
+
+## BUSY: the gateway cannot serve a device now
+
+"I hear you but cannot serve you now", in answer to CONNECT or AUTH, echoing its
+`messageId`. cid 0, not encrypted. `BusyPayload`: `reason u8, retryAfterS u16`,
+reasons as above. The gateway sends it when:
+
+- its session table is full and this device holds no session there
+  (SESSIONS_FULL, 30 s). It is sent instead of CHALLENGE, or instead of CONNACK
+  if the table filled during the handshake;
+- the downlink is closing: during the 300 ms after the goodbyes. A downlink that
+  is off does not listen at all, so it answers nothing.
+
+A device accepts BUSY only as the answer to its own pending CONNECT or AUTH,
+and, once it has chosen a gateway, only from that one. It then ignores that
+MAC's beacons and challenges for `retryAfterS` (**30 s at most**) and searches
+again straight away, so another gateway can answer.
+
+**Why that is enough.** BUSY cannot be authenticated: a gateway that is full has
+no session with the sender, and the sender has nothing to verify it with. So it
+is given no power that matters. It never touches an established session. A
+stranger has to hear the CONNECT and answer inside the same second with its
+`messageId`, and what that buys is one address ignored for 30 s, with a repeat
+not extending the wait while it runs. Someone able to spoof the real gateway's
+MAC can keep a searching device away by repeating it, which jamming already
+does.
+
+## Older firmware
+
+| | Behaviour |
+|---|---|
+| older device, newer gateway, goodbye | An 11-byte DISCONNECT fails its validation (it expects none) and is dropped. It recovers as before, by missed heartbeats or the next boot generation. |
+| older device, newer gateway, BUSY | Type 15 is unknown to it and dropped. It sees an unanswered CONNECT, as before. |
+| newer device, older gateway | An older gateway sends neither; nothing changes. It still accepts the device's empty DISCONNECT. |
 
 ## Control frames are acknowledged
 
@@ -387,6 +505,9 @@ without breaking devices that exist now.
 | 5 | NOT_CONNECTED | Session traffic arrived before the session was secured. |
 | 6 | REJECTED | A well-formed SUBSCRIBE, UNSUBSCRIBE or LAST_WILL was refused. |
 
+A full session table is not an error: it is answered with
+[BUSY](#busy-the-gateway-cannot-serve-a-device-now).
+
 Error payloads never carry secret-derived material.
 
 ## Configuration
@@ -430,6 +551,11 @@ Error payloads never carry secret-derived material.
 
 ## Tests
 
+`tests/host/espnow/run.py` (add `--docker` anywhere without g++) runs the real
+client against the real gateway broker over a fake radio: the goodbye, forged
+and replayed goodbyes, BUSY when full and when closing, and the limits on an
+unauthenticated BUSY.
+
 The gateway's on-device suite covers frame validation, the crypto (including
 known-answer vectors computed independently) and the session table:
 `pio test -e esp32-s3-devkitc1-n16r8 -f test_espnow_protocol` in the gateway
@@ -470,3 +596,10 @@ The radio-level behaviour needs a gateway and a device. Checklist:
    its last will.
 8. **Clean stop.** `EspNowClient::end()` sends DISCONNECT. The gateway logs
    `disconnected` and no last will goes out.
+9. **Gateway goodbye.** With a device connected, set
+   `gateway:downlink:espnow` to false. The gateway logs `Closing ESP-NOW:
+   ...`, the device logs `gateway ... ended session N` within a second, and the
+   device's will appears on the broker. Set it back to true: the device
+   reconnects after about 10 s.
+10. **Restart.** `REBOOT` the gateway. The device logs the goodbye, then
+    reconnects once the gateway is up.

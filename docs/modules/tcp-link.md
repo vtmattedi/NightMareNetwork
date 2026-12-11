@@ -87,14 +87,20 @@ A TCP session is routed exactly like an ESP-NOW session:
 - `GATEWAY GET` gains a `tcp` section, `GATEWAY CLIENTS` lists TCP sessions with
   `transport` and `ip`, and the `gateway:clients` Resource counts both links.
 
-`GATEWAY DISABLE` closes the port and every session without publishing Last
-Wills, as it does for ESP-NOW. `GATEWAY ESPNOW PAUSE` leaves TCP running.
+`gateway:downlink:tcp` switches the link off and on, remembered across reboots
+([gateway controls](gateway.md#controls)). Switching it off, `GATEWAY DISABLE`
+and a restart close it cleanly: the Last Wills are published, every session gets
+a DISCONNECT with the reason and how long to stay away, and the port closes. A
+connection that cannot be served (no free session, or the link closing during
+its handshake) gets ERROR `REJECTED` followed by BUSY. The wire format is in
+[spec/links/tcp.md](../../spec/links/tcp.md). ESP-NOW has its own switch and is
+not affected.
 
 ## Limits and failure behaviour
 
 | | |
 | --- | --- |
-| Sessions | 8; a ninth node gets ERROR `REJECTED` |
+| Sessions | 8; a ninth node gets ERROR `REJECTED`, then BUSY (retry after 30 s) |
 | Unauthenticated connections | 4; one more closes the oldest, preferring one that sent nothing |
 | Handshake | 5 s, frames of at most 64 bytes |
 | Subscriptions per session | 128 |

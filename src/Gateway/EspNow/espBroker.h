@@ -18,12 +18,20 @@ bool espBroker_init(const uint8_t *psk, size_t pskLength);
 // task, the only owner of the device table.
 void espBroker_process(void);
 
-// Tears ESP-NOW down: every session and pending handshake is dropped (no last
-// wills fire -- the devices just see the gateway go quiet), the radio stops
-// beaconing and listening. Safe when already down. resume() brings it back with
-// the key given to espBroker_init(); false if that was never called or ESP-NOW
-// fails to start. Gateway task only.
-void espBroker_shutdown(void);
+// Publishes (through espBroker_onMessage) the Last Will of every connected
+// session and forgets it. The first step of ending the link on purpose: the
+// wills go out before any device is told, so whatever a device publishes over
+// another transport afterwards comes later than its will.
+void espBroker_publishWills(void);
+
+// Ends the link cleanly: tells every session DISCONNECT with the reason and how
+// long to stay away, answers BUSY to anyone who asks to connect for a moment,
+// then stops beaconing and listening and drops every session. Publishes no
+// wills itself: call espBroker_publishWills() first. Blocks for about
+// ESPNOW_GOODBYE_LINGER_MS. Safe when already down. resume() brings the link
+// back with the key given to espBroker_init(); false if that was never called
+// or ESP-NOW fails to start. Gateway task only.
+void espBroker_shutdown(NightMare::LinkReason reason, uint16_t retryAfterS);
 bool espBroker_resume(void);
 
 // The beacon is unconditional and unaddressed: it runs from a successful

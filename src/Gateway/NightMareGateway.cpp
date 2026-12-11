@@ -18,6 +18,7 @@
 #include <Gateway/GatewayRecovery.h>
 #include <Gateway/GatewayNode.h>
 #include <Gateway/GatewayResources.h>
+#include <Core/StateStore.h>
 #if NM_ENABLE_WIFI_RADIO
 #include <Network/WiFiRadio/NmWifiRadioService.h>
 #endif
@@ -27,11 +28,13 @@
 #include "cJSON.h"
 #include "freertos/queue.h"
 #include "esp_task_wdt.h"
+#include "esp_system.h"
 #include <strings.h>
 #include "esp_timer.h"
 #include <Core/Logs.h>
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <new>
 #include <utility>
 
@@ -42,6 +45,19 @@ static const char *TAG = "gateway";
 #define INBOUND_QUEUE_DEPTH 64
 #define DEBUG_TOPIC "gateway/debug/in"
 #define CONTROL_REQUEST_TOPIC "Control/request"
+// How long a downlink or the web dashboard waits after failing to start.
+#define SERVICE_RETRY_MS 5000u
+// How long children are told to stay away from a downlink that closed.
+#define RETRY_AFTER_OFF_S 10
+#define RETRY_AFTER_RESTART_S 3
+// How long closing a downlink waits for the Last Wills to reach the broker.
+#define WILL_FLUSH_MS 1000u
+
+// Where the controls are remembered (PersistentSettings).
+static const char *const ESPNOW_KEY = "_gw:downlink:espnow";
+static const char *const TCP_KEY = "_gw:downlink:tcp";
+static const char *const WEB_KEY = "_gw:web_dashboard";
+static const char *const TRACE_KEY = "_gw:hardware_trace";
 
 // TASK mode only; NULL in MANUAL mode, so nothing notifies the application's task.
 static TaskHandle_t s_task = NULL;
@@ -78,11 +94,18 @@ static bool (*s_radioReady)() = nullptr;
 static bool (*s_ipReady)() = nullptr;
 static bool s_mqttTls = false;
 static std::atomic<bool> s_hardwareTrace{true};
-// Diagnostic switch ("espnow off"): ESP-NOW is torn down while MQTT keeps
-// running, to tell a Wi-Fi/ESP-NOW coexistence problem from an MQTT/TCP one.
-// The gateway task applies it; "gateway off" clears it.
-static std::atomic<bool> s_espnowPaused{false};
-static bool s_espnowPausedApplied = false;
+// The controls, as asked for. The gateway tick makes the services follow.
+static std::atomic<bool> s_downlinkEspNow{true};
+static std::atomic<bool> s_downlinkTcp{true};
+static std::atomic<bool> s_webWanted{true};
+static NightMareWebDashboard s_web;
+static bool s_webRunning = false;
+static std::mutex s_webUrlLock;
+static std::string s_webUrl; // guarded: commands read it from other tasks
+// A restart asked for on another task: the tick says goodbye, then reports back.
+static std::atomic<TaskHandle_t> s_tickTask{NULL};
+static std::atomic<bool> s_restarting{false};
+static std::atomic<bool> s_goodbyeSaid{false};
 static uint8_t s_pendingPsk[NightMare::EspNowAuth::MaxPskLength];
 static size_t s_pendingPskLength = 0;
 
@@ -122,9 +145,21 @@ static bool ipReady()
     return s_ipReady != nullptr && s_ipReady();
 }
 
+static void remember(const char *key, bool value)
+{
+    if (!PersistentSettings.set(key, value ? "1" : "0"))
+        LOG_WARNING(TAG, "Could not save '%s': it will not survive a reboot", key);
+}
+
+static bool remembered(const char *key, bool fallback)
+{
+    return PersistentSettings.get(key, fallback ? "1" : "0") != "0";
+}
+
 void NightMareGateway_setHardwareTrace(bool enabled)
 {
-    s_hardwareTrace.store(enabled, std::memory_order_relaxed);
+    if (s_hardwareTrace.exchange(enabled, std::memory_order_relaxed) != enabled)
+        remember(TRACE_KEY, enabled);
 }
 
 bool NightMareGateway_hardwareTrace()
@@ -593,27 +628,6 @@ static void drainInboundDiscarding(void)
         delete message;
 }
 
-// Everything the gateway runs is stopped, so the radio and the broker see
-// nothing from it. The vault is kept: it is the gateway's memory, not a session.
-static void stopServices(void)
-{
-    LOG_WARNING(TAG, "Gateway stopping");
-    s_espnowPaused.store(false);
-    s_espnowPausedApplied = false;
-#if NM_GATEWAY_ESPNOW
-    espBroker_shutdown();
-#endif
-#if NM_GATEWAY_TCP
-    tcpIngress_stop();
-#endif
-    if (s_uplink != nullptr && s_uplinkStarted)
-    {
-        s_uplink->stop();
-        s_uplinkStarted = false;
-    }
-    drainInboundDiscarding();
-}
-
 static void reportLink(void)
 {
     if (s_onLinkChange == nullptr)
@@ -675,6 +689,169 @@ static void publishGatewayProjection()
         s_lastPublishedNetwork = network;
 }
 
+// --- Closing downlinks -------------------------------------------------------
+
+static void flushUplink()
+{
+    if (remoteUp() && s_uplink->flush != nullptr && !s_uplink->flush(WILL_FLUSH_MS))
+        LOG_WARNING(TAG, "The uplink did not confirm everything in %u ms", (unsigned)WILL_FLUSH_MS);
+    feedWatchdog();
+}
+
+// Ends the chosen downlinks on purpose. The order matters: the children's Last
+// Wills reach the broker first, and only then are the children told, so what a
+// child publishes after moving to another transport is newer than its will.
+// The gateway/clients document is republished without them, so no other gateway
+// applies the same wills again later.
+static void closeDownlinks(bool espnow, bool tcp, NightMare::LinkReason reason)
+{
+#if NM_GATEWAY_ESPNOW
+    espnow = espnow && espBroker_beaconActive();
+#else
+    espnow = false;
+#endif
+#if NM_GATEWAY_TCP
+    tcp = tcp && tcpIngress_listening();
+#else
+    tcp = false;
+#endif
+    if (!espnow && !tcp)
+        return;
+    const uint16_t retryAfterS =
+        reason == NightMare::LinkReason::RESTARTING ? RETRY_AFTER_RESTART_S : RETRY_AFTER_OFF_S;
+    LOG_WARNING(TAG, "Closing%s%s: %s", espnow ? " ESP-NOW" : "", tcp ? " TCP" : "",
+                NightMare::linkReasonName(static_cast<uint8_t>(reason)));
+
+#if NM_GATEWAY_ESPNOW
+    if (espnow)
+        espBroker_publishWills();
+#endif
+#if NM_GATEWAY_TCP
+    if (tcp)
+        tcpIngress_publishWills();
+#endif
+    feedWatchdog();
+    flushUplink();
+#if NM_GATEWAY_ESPNOW
+    if (espnow)
+        espBroker_shutdown(reason, retryAfterS);
+#endif
+    feedWatchdog();
+#if NM_GATEWAY_TCP
+    if (tcp)
+        tcpIngress_stop(reason, retryAfterS);
+#endif
+    feedWatchdog();
+    s_projectionStale.store(true, std::memory_order_release);
+    publishGatewayProjection();
+    flushUplink();
+}
+
+// Everything the gateway runs is stopped, so the radio and the broker see
+// nothing from it. The vault is kept: it is the gateway's memory, not a session.
+static void stopServices(void)
+{
+    LOG_WARNING(TAG, "Gateway stopping");
+    closeDownlinks(true, true, NightMare::LinkReason::STOPPING);
+    if (s_uplink != nullptr && s_uplinkStarted)
+    {
+        s_uplink->stop();
+        s_uplinkStarted = false;
+    }
+    drainInboundDiscarding();
+}
+
+// --- Restart -----------------------------------------------------------------
+
+static void goodbyeForRestart()
+{
+    closeDownlinks(true, true, NightMare::LinkReason::RESTARTING);
+    s_goodbyeSaid.store(true, std::memory_order_release);
+}
+
+// esp_restart() runs this first, whoever called it (REBOOT, an OTA update, the
+// application), so the children hear about it. A crash or a power cut does not
+// come through here: heartbeats cover those.
+static void onRestart()
+{
+    if (s_restarting.exchange(true))
+        return;
+    if (xTaskGetCurrentTaskHandle() == s_tickTask.load())
+    {
+        goodbyeForRestart();
+        return;
+    }
+    // The sessions belong to the gateway tick: ask it, and wait a little.
+    NightMareGateway_wake();
+    for (int i = 0; i < 300 && !s_goodbyeSaid.load(std::memory_order_acquire); ++i)
+        vTaskDelay(pdMS_TO_TICKS(10) > 0 ? pdMS_TO_TICKS(10) : 1);
+}
+
+// Registered once Wi-Fi runs: shutdown handlers run newest first, so this one
+// runs while the radio still works.
+static void registerRestartGoodbye()
+{
+    static bool registered = false;
+    if (registered)
+        return;
+    registered = true;
+    if (esp_register_shutdown_handler(onRestart) != ESP_OK)
+        LOG_WARNING(TAG, "No room for a shutdown handler: a restart will not say goodbye");
+}
+
+// --- Web dashboard -----------------------------------------------------------
+
+static void setWebUrl(std::string url)
+{
+    std::lock_guard<std::mutex> lock(s_webUrlLock);
+    s_webUrl = std::move(url);
+}
+
+// Runs the application's dashboard while it is wanted and there is an address.
+static void serviceWebDashboard()
+{
+    if (s_web.start == nullptr)
+        return;
+    static bool tried = false;
+    static uint32_t triedMs = 0;
+    static uint32_t urlMs = 0;
+    const uint32_t nowMs = (uint32_t)(esp_timer_get_time() / 1000);
+
+    if (!s_webWanted.load() || !ipReady())
+    {
+        tried = false;
+        if (s_webRunning)
+        {
+            s_web.stop();
+            s_webRunning = false;
+            setWebUrl(std::string());
+            LOG(TAG, "Web dashboard stopped");
+        }
+        return;
+    }
+    if (!s_webRunning)
+    {
+        if (tried && nowMs - triedMs < SERVICE_RETRY_MS)
+            return;
+        tried = true;
+        triedMs = nowMs;
+        if (!s_web.start())
+        {
+            LOG_ERROR(TAG, "Web dashboard did not start");
+            return;
+        }
+        s_webRunning = true;
+        setWebUrl(s_web.url());
+        urlMs = nowMs;
+        LOG(TAG, "Web dashboard at %s", NightMareGateway_webDashboardUrl().c_str());
+    }
+    else if (nowMs - urlMs >= 1000) // the address can change under it
+    {
+        urlMs = nowMs;
+        setWebUrl(s_web.url());
+    }
+}
+
 #if NM_GATEWAY_MQTT
 // TLS verifies the broker certificate's validity dates, so connecting before
 // SNTP has set the clock fails (-0x2700, cert not yet valid).
@@ -698,46 +875,62 @@ static bool uplinkReady()
 #if NM_GATEWAY_ESPNOW
 static void startEspNow()
 {
-    // The first time the key comes from the config; after a "gateway off"/"on"
-    // the broker still holds its own copy.
+    // The first time the key comes from the config; after that the broker holds
+    // its own copy.
     const bool firstStart = s_pendingPskLength != 0;
     const bool up = firstStart ? espBroker_init(s_pendingPsk, s_pendingPskLength) : espBroker_resume();
     if (!up)
-        LOG_ERROR(TAG, "ESP-NOW unavailable%s", s_mqttEnabled ? ", running MQTT only" : "");
+        LOG_ERROR(TAG, "ESP-NOW unavailable%s", s_mqttEnabled ? ", running without it" : "");
     NightMare::EspNowAuth::wipe(s_pendingPsk, sizeof(s_pendingPsk));
     s_pendingPskLength = 0;
 }
 
-// The "espnow on|off" diagnostic, then the ESP-NOW side's own work.
+// Makes ESP-NOW follow its switch, then does its work.
 static void serviceEspNow()
 {
-    if (s_espnowPaused.load() != s_espnowPausedApplied)
+    static bool tried = false;
+    static uint32_t triedMs = 0;
+    if (!s_downlinkEspNow.load())
     {
-        if (s_espnowPaused.load())
-        {
-            espBroker_shutdown();
-            LOG_WARNING(TAG, "ESP-NOW paused (diagnostic): devices are dropped, MQTT keeps running");
-            s_espnowPausedApplied = true;
-        }
-        else if (espBroker_resume())
-        {
-            LOG_WARNING(TAG, "ESP-NOW resumed: devices have to reconnect");
-            s_espnowPausedApplied = false;
-        }
-        else
-        {
-            s_espnowPaused.store(true); // could not come back; stay paused, say so
-            LOG_ERROR(TAG, "ESP-NOW resume failed");
-        }
+        tried = false;
+        closeDownlinks(true, false, NightMare::LinkReason::DOWNLINK_OFF);
+        return;
     }
-    if (!s_espnowPausedApplied)
-        espBroker_process();
+    if (!espBroker_beaconActive())
+    {
+        const uint32_t nowMs = (uint32_t)(esp_timer_get_time() / 1000);
+        if (tried && nowMs - triedMs < SERVICE_RETRY_MS)
+            return;
+        tried = true;
+        triedMs = nowMs;
+        startEspNow();
+        return;
+    }
+    espBroker_process();
 }
 #endif
+
+// What the switches were left at, before anything starts.
+static void restoreControls()
+{
+    s_downlinkEspNow.store(remembered(ESPNOW_KEY, true));
+    s_downlinkTcp.store(remembered(TCP_KEY, true));
+    s_webWanted.store(remembered(WEB_KEY, true));
+    s_hardwareTrace.store(remembered(TRACE_KEY, s_hardwareTrace.load()));
+}
 
 // One pass of everything the gateway does, on whichever task ticks it.
 static void gatewayStep()
 {
+    s_tickTask.store(xTaskGetCurrentTaskHandle());
+    if (s_restarting.load())
+    {
+        // The chip is about to reset: say goodbye once, start nothing again.
+        if (!s_goodbyeSaid.load(std::memory_order_acquire))
+            goodbyeForRestart();
+        return;
+    }
+
     const bool wanted = s_enabled.load(std::memory_order_acquire);
     if (!wanted && s_state != NightMareGatewayState::Stopped)
     {
@@ -756,7 +949,11 @@ static void gatewayStep()
         // ESP-NOW only needs the radio running, so it comes up before (and
         // independently of) any association with an access point.
         if (s_radioReady())
-            s_state = s_espnowEnabled ? NightMareGatewayState::StartEspNow : NightMareGatewayState::Running;
+        {
+            registerRestartGoodbye();
+            s_state = s_espnowEnabled && s_downlinkEspNow.load() ? NightMareGatewayState::StartEspNow
+                                                                 : NightMareGatewayState::Running;
+        }
         break;
 
     case NightMareGatewayState::StartEspNow:
@@ -779,7 +976,12 @@ static void gatewayStep()
 #endif
 #if NM_GATEWAY_TCP
         if (s_tcpEnabled)
-            tcpIngress_process(ipReady());
+        {
+            if (s_downlinkTcp.load())
+                tcpIngress_process(ipReady());
+            else
+                closeDownlinks(false, true, NightMare::LinkReason::DOWNLINK_OFF);
+        }
 #endif
         drainInbound();
         publishGatewayProjection();
@@ -790,6 +992,8 @@ static void gatewayStep()
     }
 
     s_gatewayState.store(s_state, std::memory_order_release);
+    // Not part of the gateway service: it stays reachable with the gateway off.
+    serviceWebDashboard();
 
     if (s_onTick != nullptr)
         s_onTick();
@@ -817,6 +1021,7 @@ static void gatewayTask(void *)
 {
     esp_task_wdt_add(NULL);
     GatewayNode::begin();
+    restoreControls();
     while (1)
     {
         gatewayStep();
@@ -881,15 +1086,68 @@ void NightMareGateway_enable(bool enabled)
     NightMareGateway_wake(); // act now, not at the next timed tick
 }
 
-void NightMareGateway_pauseEspNow(bool paused)
+bool NightMareGateway_hasDownlink(NightMareDownlink downlink)
 {
-    s_espnowPaused.store(paused);
-    NightMareGateway_wake();
+    switch (downlink)
+    {
+    case NightMareDownlink::ESPNOW:
+        return NM_GATEWAY_ESPNOW && s_espnowEnabled && s_initialized.load(std::memory_order_acquire);
+    case NightMareDownlink::TCP:
+#if NM_GATEWAY_TCP
+        return s_tcpEnabled && s_initialized.load(std::memory_order_acquire);
+#else
+        return false;
+#endif
+    }
+    return false;
 }
 
-bool NightMareGateway_espNowPaused()
+bool NightMareGateway_setDownlink(NightMareDownlink downlink, bool enabled)
 {
-    return s_espnowPaused.load();
+    if (!NightMareGateway_hasDownlink(downlink))
+        return false;
+    const bool espnow = downlink == NightMareDownlink::ESPNOW;
+    std::atomic<bool> &wanted = espnow ? s_downlinkEspNow : s_downlinkTcp;
+    if (wanted.exchange(enabled) != enabled)
+    {
+        remember(espnow ? ESPNOW_KEY : TCP_KEY, enabled);
+        LOG_WARNING(TAG, "%s downlink %s", espnow ? "ESP-NOW" : "TCP", enabled ? "on" : "off");
+    }
+    NightMareGateway_wake();
+    return true;
+}
+
+bool NightMareGateway_downlinkEnabled(NightMareDownlink downlink)
+{
+    if (!NightMareGateway_hasDownlink(downlink))
+        return false;
+    return (downlink == NightMareDownlink::ESPNOW ? s_downlinkEspNow : s_downlinkTcp).load();
+}
+
+bool NightMareGateway_hasWebDashboard()
+{
+    return s_web.start != nullptr;
+}
+
+bool NightMareGateway_setWebDashboard(bool enabled)
+{
+    if (!NightMareGateway_hasWebDashboard())
+        return false;
+    if (s_webWanted.exchange(enabled) != enabled)
+        remember(WEB_KEY, enabled);
+    NightMareGateway_wake();
+    return true;
+}
+
+bool NightMareGateway_webDashboardEnabled()
+{
+    return NightMareGateway_hasWebDashboard() && s_webWanted.load();
+}
+
+std::string NightMareGateway_webDashboardUrl()
+{
+    std::lock_guard<std::mutex> lock(s_webUrlLock);
+    return s_webUrl;
 }
 
 bool NightMareGateway_enabled()
@@ -957,6 +1215,13 @@ bool NightMareGateway_init(const NightMareGatewayConfig &config)
         LOG_ERROR(TAG, "radioReady is required: the gateway waits for the Wi-Fi driver");
         return false;
     }
+    const NightMareWebDashboard &web = config.webDashboard;
+    const bool anyWeb = web.start != nullptr || web.stop != nullptr || web.url != nullptr;
+    if (anyWeb && (web.start == nullptr || web.stop == nullptr || web.url == nullptr || ipReadyFn == nullptr))
+    {
+        LOG_ERROR(TAG, "webDashboard needs start, stop, url and ipReady");
+        return false;
+    }
     if (config.mqttClient && (ipReadyFn == nullptr || config.mqttConfig.host == nullptr ||
                               config.mqttConfig.host[0] == '\0'))
     {
@@ -1022,11 +1287,16 @@ bool NightMareGateway_init(const NightMareGatewayConfig &config)
         return false;
     }
 
+    s_web = config.webDashboard;
+    // Before NightMare starts, so they are bound and announced with the rest.
+    GatewayResources::declare(s_espnowEnabled, config.tcpServer, anyWeb);
+
     if (s_tickMode == NightMareGatewayTickMode::MANUAL)
     {
         // Resources are bound and announced on the caller: the task that goes
         // on to tick them.
         GatewayNode::begin();
+        restoreControls();
         s_initialized.store(true, std::memory_order_release);
         return true;
     }

@@ -102,7 +102,7 @@ def handshake(host: str, port: int, key: bytes, namespace: str, client_id: bytes
 
         challenge = p.read_frame(sock, version, deadline=deadline)
         if challenge.type == p.ERROR and challenge.data:
-            raise _error(challenge.data[0])
+            raise _refusal(sock, version, challenge.data[0], deadline)
         if challenge.type != p.CHALLENGE or challenge.cid != 0 or len(challenge.data) != 14:
             raise p.ProtocolError("expected CHALLENGE")
         gateway_nonce, gateway_id = challenge.data[:8], challenge.data[8:]
@@ -125,6 +125,18 @@ def _error(code: int) -> p.GatewayError:
     return p.AuthError() if code == p.AUTH_FAILED else p.GatewayError(code)
 
 
+def _refusal(sock: socket.socket, version: int, code: int, deadline: float) -> p.GatewayError:
+    """What an ERROR in the handshake means. A BUSY may follow REJECTED."""
+    if code == p.REJECTED:
+        try:
+            frame = p.read_frame(sock, version, deadline=min(deadline, time.monotonic() + 1.0))
+            if frame.type == p.BUSY:
+                return p.BusyError(*p.parse_reason(frame.data))
+        except p.LinkError:
+            pass  # an older gateway just closes
+    return _error(code)
+
+
 def _read_connack(sock: socket.socket, version: int, down: p.Cipher, deadline: float) -> p.Frame:
     """The answer to AUTH is an encrypted CONNACK or an unencrypted ERROR."""
     prefix = p.read_exact(sock, 2, deadline)
@@ -137,7 +149,7 @@ def _read_connack(sock: socket.socket, version: int, down: p.Cipher, deadline: f
     if got_version != version or index != 0 or total != 1:
         raise p.ProtocolError("bad header in the answer to AUTH")
     if kind == p.ERROR and cid == 0 and size == len(body) == 1:
-        raise _error(body[0])
+        raise _refusal(sock, version, body[0], deadline)
     if len(body) != size + p.TAG_SIZE:
         raise p.ProtocolError("length does not match dataLength")
     try:
@@ -162,6 +174,7 @@ class _Session:
         self.closed = threading.Event()
         self.started = time.monotonic()
         self.reason = ""
+        self.retry_after = 0  # set by the gateway's goodbye
         self._on_message = on_message
         self._ping_interval = ping_interval
         self._send_lock = threading.Lock()
@@ -211,6 +224,8 @@ class _Session:
                 self._handle(frame)
         except p.LinkError as error:
             self.reason = str(error)
+            if isinstance(error, p.GatewayGoodbye):
+                self.retry_after = error.retry_after
         finally:
             self._finish()
 
@@ -227,6 +242,8 @@ class _Session:
                 log.warning("gateway reported error %s %s", code, p.ERROR_NAMES.get(code, ""))
             if code != p.REJECTED:  # every other error ends the session
                 raise error
+        elif frame.type == p.DISCONNECT:
+            raise p.GatewayGoodbye(*p.parse_reason(frame.data))
         else:
             raise p.ProtocolError(f"unexpected frame type {frame.type}")
 
@@ -409,14 +426,16 @@ class Client:
             # A session that held for a while earns a fresh, short delay.
             if time.monotonic() - session.started > high:
                 delay = low
+            asked = session.retry_after  # the gateway said how long to stay away
             while True:
-                if self._stopping.wait(delay * random.uniform(0.75, 1.0)):
+                if self._stopping.wait(max(asked, delay * random.uniform(0.75, 1.0))):
                     return
                 delay = min(delay * 2, high)
                 try:
                     session = self._open()
                     break
                 except p.LinkError as error:
+                    asked = error.retry_after if isinstance(error, p.BusyError) else 0
                     log.info("reconnect failed: %s", error)
 
     def _dispatch(self, events: "queue.Queue") -> None:

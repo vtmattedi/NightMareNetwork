@@ -24,6 +24,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include <Gateway/Broker/Message.h>
+#include <string>
 
 struct NightMareMqttBrokerConfig 
 {
@@ -56,6 +57,28 @@ enum class NightMareGatewayUplink : uint8_t
 {
     REMOTE,
     LOCAL,
+};
+
+// A link toward the gateway's children, which can be switched off at runtime.
+// The uplink is not one of these: nothing turns it off remotely.
+enum class NightMareDownlink : uint8_t
+{
+    ESPNOW,
+    TCP,
+};
+
+// The application's local web dashboard, if it has one. The gateway switches it
+// (gateway:web_dashboard) and publishes its address
+// (gateway:web_dashboard:url); a gateway without these hooks declares neither.
+// All three or none. Called from the gateway tick only.
+struct NightMareWebDashboard
+{
+    // Starts serving; false if it could not (tried again a few seconds later).
+    // Only called while ipReady() is true.
+    bool (*start)() = nullptr;
+    void (*stop)() = nullptr;
+    // Where it is reached now, e.g. "http://192.168.1.20/"; "" if unknown.
+    std::string (*url)() = nullptr;
 };
 
 // NightMareGateway_init() copies every string: the caller's may go away.
@@ -98,6 +121,7 @@ struct NightMareGatewayConfig
     NightMareEspNowConfig espnowConfig;
     NightMareTcpConfig tcpConfig;
     NightMareMqttConfig mqttConfig;
+    NightMareWebDashboard webDashboard;
     // Whether the Wi-Fi driver is started (all ESP-NOW needs) and whether the
     // station has an address (needed by mqttClient). With the library's Wi-Fi
     // compiled in (NM_ENABLE_WIFI_RADIO / NM_ENABLE_WIFI) both default to
@@ -127,9 +151,9 @@ enum class NightMareGatewayState : uint8_t
 // Bind the application's Resources first: this runs startNightMareESP(), on
 // the gateway task in TASK mode or on the caller in MANUAL mode. False when the
 // config is unusable (espnowBroker without a valid PSK, mqttClient without a
-// host or ipReady, tcpServer without a valid key or ipReady, no radioReady, a
-// side that is not compiled in), the task cannot start, or it was already
-// initialized.
+// host or ipReady, tcpServer without a valid key or ipReady, a webDashboard
+// with hooks missing or without ipReady, no radioReady, a side that is not
+// compiled in), the task cannot start, or it was already initialized.
 bool NightMareGateway_init(const NightMareGatewayConfig &config);
 
 // One pass of the gateway and of NightMare (tickNightMareESP()). MANUAL mode
@@ -152,18 +176,35 @@ size_t NightMareGateway_vaultSnapshot(std::vector<NightMare::RetainedEntry> &out
 uint32_t NightMareGateway_vaultVersion();
 size_t NightMareGateway_vaultSize();
 
-// "gateway off": stops ESP-NOW (sessions dropped, no beacon) and MQTT. "on"
-// starts them again; devices have to reconnect. Asynchronous: the gateway tick
-// does the work, watch NightMareGateway_state() for Stopped / Running.
+// "gateway off": says goodbye to every child, then stops the downlinks and the
+// uplink. "on" starts them again; devices have to reconnect. It takes the
+// uplink down, so the only command that reaches it is on the serial console; it
+// is not a Resource and does not survive a reboot. Asynchronous: the gateway
+// tick does the work, watch NightMareGateway_state() for Stopped / Running.
 void NightMareGateway_enable(bool enabled);
 bool NightMareGateway_enabled();
 
-// Diagnostic: "espnow off" tears ESP-NOW down (sessions dropped, no beacon)
-// while MQTT keeps running; "on" brings it back and devices reconnect. Lets a
-// flaky MQTT link be tested with the radio shared by nothing else. Cleared by
-// "gateway off". Asynchronous, like NightMareGateway_enable().
-void NightMareGateway_pauseEspNow(bool paused);
-bool NightMareGateway_espNowPaused();
+// --- Controls ----------------------------------------------------------------
+// What can be switched on a running gateway, also as Resources
+// (GatewayResources.h). Each is remembered across reboots and is on until
+// someone turns it off. Setters are applied by the next gateway tick; they
+// return false for something this gateway does not have. Valid after
+// NightMareGateway_init().
+
+// A downlink switched off stops listening: its children are told to go
+// (DISCONNECT), their Last Wills are published, and nothing is served on it
+// until it is switched on again. The uplink and Wi-Fi are not touched.
+bool NightMareGateway_hasDownlink(NightMareDownlink downlink);
+bool NightMareGateway_setDownlink(NightMareDownlink downlink, bool enabled);
+bool NightMareGateway_downlinkEnabled(NightMareDownlink downlink);
+
+bool NightMareGateway_hasWebDashboard();
+bool NightMareGateway_setWebDashboard(bool enabled);
+bool NightMareGateway_webDashboardEnabled();
+// "" while the dashboard is off or there is no address.
+std::string NightMareGateway_webDashboardUrl();
+
+// The third control, the <device>/hardware trace, is in HardwareTrace.h.
 
 NightMareGatewayState NightMareGateway_state();
 const char *NightMareGateway_stateName(NightMareGatewayState state);

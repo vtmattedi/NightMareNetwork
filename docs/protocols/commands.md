@@ -771,6 +771,9 @@ NETWORK TRANSPORT SET <MQTT|ESP_NOW|AUTO>
 `wifi_ip`, `esp_now`, `mqtt`, and `gateway_candidate`. `supported`, `enabled`, and `state` are
 independent fields. Transport reports both `preferred` and `active`.
 
+On a [gateway](#gateway), `NETWORK WIFI DISABLE` is accepted only from the serial
+console.
+
 Lifecycle commands affect only their named service. MQTT enable is rejected
 when WiFiIP is disabled, and WiFiIP disable is rejected while MQTT is enabled:
 
@@ -858,12 +861,10 @@ are JSON; a refused or unknown request is `{"ok":false,"reason":...}`, with a
 ```text
 GATEWAY GET
 GATEWAY ENABLE
-GATEWAY DISABLE
+GATEWAY DISABLE                  serial console only
 GATEWAY CLIENTS
 
 GATEWAY ESPNOW GET
-GATEWAY ESPNOW PAUSE
-GATEWAY ESPNOW RESUME
 
 GATEWAY TRACE GET
 GATEWAY TRACE ENABLE
@@ -879,16 +880,34 @@ GATEWAY MQTT LINKDEBUG DISABLE
 `GATEWAY` alone is `GATEWAY GET`: `enabled`, `state`, `link`
 (`NONE`/`LOCAL`/`REMOTE`/`BRIDGED`), `id`, `generation`, and `espnow`, `mqtt`,
 `vault` and `trace` sections. A side that is not compiled in reports
-`{"supported":false}`, and its commands return `unsupported`. With the
+`{"supported":false}`, and its commands return `unsupported`. `espnow.enabled`
+is the downlink's switch and `espnow.beacon` whether it is up now. With the
 [TCP link](../modules/tcp-link.md) compiled in there is also a `tcp` section:
-`listening`, `port`, `sessions`, `subscribers`.
+`enabled`, `listening`, `port`, `sessions`, `subscribers`. A gateway with a
+local web dashboard has `web`: `enabled`, `url`.
 
-`ENABLE`/`DISABLE` stop or restart the whole gateway (ESP-NOW sessions are
-dropped; devices reconnect). `ESPNOW PAUSE`/`RESUME` tear the ESP-NOW side down
-and bring it back while MQTT keeps running, to separate a radio problem from an
-uplink one; `DISABLE` clears a pause. These requests are applied by the next
-gateway tick, so the answer is `{"ok":true}` for the request and `GATEWAY GET`
-shows when it took effect.
+`ENABLE`/`DISABLE` start or stop the whole gateway, uplink included; children
+are told to leave and reconnect later. `DISABLE` is accepted only from the
+serial console (elsewhere: `{"ok":false,"reason":"serial_only"}`), because
+nothing sent over the network could undo it. It does not survive a reboot. The
+request is applied by the next gateway tick, so the answer is `{"ok":true}` for
+the request and `GATEWAY GET` shows when it took effect.
+
+The downlinks, the web dashboard and the hardware trace are Resources, not
+`GATEWAY` verbs ([gateway controls](../modules/gateway.md#controls)):
+
+```text
+> gateway:downlink:espnow set false
+> gateway:downlink:tcp set true
+> gateway:web_dashboard set false
+> gateway:hardware_trace set false
+```
+
+`ESPNOW PAUSE` and `RESUME` were replaced by `gateway:downlink:espnow`.
+
+On a gateway, `NETWORK WIFI DISABLE` and a
+`CONFIG SET nightmare:connection:wifi_enabled` to anything but `true` are also
+serial only: that Wi-Fi carries the uplink.
 
 `CLIENTS` lists ESP-NOW sessions: `mac`, `name` (learned from the device's
 `/status`), `cid`, `state`, `suspended`, `subscriptions`, `rssi`, `rtt_ms`,

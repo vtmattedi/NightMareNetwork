@@ -103,6 +103,9 @@ client.disconnect()       # clean: the will is discarded
 
 - A lost connection is retried with a doubling delay (1 s up to 30 s). The will and the
   subscriptions are sent again. `reconnect=False` turns this off.
+- A gateway that closes the link on purpose says so first (DISCONNECT with a reason): the client
+  waits as long as it was asked before dialling again. A refused connection may carry the same
+  (`BusyError`, a `GatewayError` with code `REJECTED`).
 - `publish` is fire and forget, like MQTT QoS 0, and raises `ConnectionClosed` while disconnected.
 - Callbacks run one at a time on their own thread, so they may call `publish` and `subscribe`.
 - `client_id` (6 bytes) is random unless given. A real node passes the same one every run: the
@@ -123,4 +126,5 @@ fake gateway. About a minute. Without `msgpack` and `pyyaml` the node tests are 
 ## The fake gateway
 
 It implements the gateway side of the link, with no MQTT uplink and no ESP-NOW. Retained messages
-live in memory.
+live in memory. From Python, `gateway.goodbye(reason, retry_after)` closes it the way a gateway
+switching its TCP downlink off does; `stop()` is pulling the plug.

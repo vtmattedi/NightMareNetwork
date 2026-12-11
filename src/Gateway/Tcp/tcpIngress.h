@@ -14,8 +14,11 @@ bool tcpIngress_configure(const uint8_t *key, size_t keyLength, uint16_t port);
 // Gateway tick. Opens the port once `ipReady` (the network stack must be up),
 // retrying every few seconds if that fails, then serves it.
 void tcpIngress_process(bool ipReady);
-// Closes the port and every session, without Last Wills.
-void tcpIngress_stop();
+// Publishes every session's Last Will and forgets it (TcpServer::publishWills).
+void tcpIngress_publishWills();
+// Says goodbye to every node, then closes the port and every session. Publishes
+// no wills itself: call tcpIngress_publishWills() first.
+void tcpIngress_stop(NightMare::LinkReason reason, uint16_t retryAfterS);
 
 // For the tick's sleep: input was left waiting, or connections are open.
 bool tcpIngress_busy();

@@ -7,8 +7,8 @@ import unittest
 
 from support import KEY, NAMESPACE, Inbox, LinkCase, wait_until
 
-from nm_tcp import (AuthError, Client, ConnectionClosed, FakeGateway, GatewayError, LinkError,
-                    Will)
+from nm_tcp import (AuthError, BusyError, Client, ConnectionClosed, FakeGateway, GatewayError,
+                    LinkError, Will)
 from nm_tcp import protocol as p
 from nm_tcp.client import handshake
 
@@ -301,11 +301,62 @@ class SessionLimit(LinkCase):
         with self.assertRaises(GatewayError) as caught:
             self.client()
         self.assertEqual(caught.exception.code, p.REJECTED)
+        self.assertIsInstance(caught.exception, BusyError)
+        self.assertEqual((caught.exception.reason, caught.exception.retry_after),
+                         (p.SESSIONS_FULL, 30))
         # Replacing one is not a ninth.
         self.client(client_id=bytes([2, 0, 0, 0, 0, 3]))
         clients[0].disconnect()
         wait_until(lambda: len(self.gateway.sessions) == 7)
         self.client()
+
+
+class Goodbye(LinkCase):
+    def test_goodbye_publishes_the_will_then_says_why(self):
+        drops = []
+        client = self.client(will=Will("a/status", "offline"), on_disconnect=drops.append)
+        watcher, wills = self.client(), Inbox()
+        watcher.subscribe("a/status", wills)
+        self.gateway.goodbye(p.RESTARTING, 3)
+        self.assertEqual(wills.get().payload, b"offline")
+        wait_until(lambda: drops and not client.connected, what="the goodbye")
+        self.assertIn("RESTARTING", drops[0])
+        self.assertIn("retry after 3 s", drops[0])
+        # Published once, and upstream.
+        self.assertEqual(self.gateway.uplink.count(("a/status", b"offline", True)), 1)
+
+    def test_client_stays_away_as_long_as_asked(self):
+        connects = []
+        client = self.client(reconnect=True, backoff=(0.05, 0.1), on_connect=connects.append)
+        wait_until(lambda: len(connects) == 1)
+        port = self.gateway.port
+        said = time.monotonic()
+        self.gateway.goodbye(p.DOWNLINK_OFF, 2)
+        self.gateway = FakeGateway(KEY, NAMESPACE, port=port).start()
+        self.addCleanup(self.gateway.stop)
+        wait_until(lambda: len(connects) == 2 and client.connected, 10, "the reconnect")
+        self.assertGreaterEqual(time.monotonic() - said, 1.9)
+
+    def test_a_busy_without_authentication_is_only_a_bounded_delay(self):
+        self.assertEqual(p.BusyError(p.SESSIONS_FULL, 65535).retry_after, p.MAX_BUSY_WAIT)
+
+    def test_rejected_without_busy_is_still_rejected(self):
+        """A gateway that does not know BUSY sends ERROR and closes."""
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+
+        def old():
+            sock, _ = server.accept()
+            version = p.version_byte(NAMESPACE)
+            p.read_frame(sock, version, deadline=time.monotonic() + 3)
+            sock.sendall(p.encode_plain(p.Frame(p.ERROR, 1, 0, bytes([p.REJECTED])), version))
+            sock.close()
+
+        threading.Thread(target=old, daemon=True).start()
+        with self.assertRaises(GatewayError) as caught:
+            Client("127.0.0.1", KEY, NAMESPACE, server.getsockname()[1], reconnect=False).connect()
+        self.assertEqual(caught.exception.code, p.REJECTED)
+        self.assertNotIsInstance(caught.exception, BusyError)
 
 
 class SubscriptionLimit(LinkCase):

@@ -76,6 +76,9 @@ public:
     static constexpr size_t MaxPending = 4;
     static constexpr size_t MaxSubscriptions = 128;
     static constexpr uint32_t HandshakeTimeoutMs = 5000;
+    static constexpr uint32_t GoodbyeTimeoutMs = 500;
+    // What a node is told to wait when every session is taken.
+    static constexpr uint16_t FullRetryAfterS = 30;
 
     Server();
     ~Server();
@@ -85,8 +88,17 @@ public:
     // False if the key or namespace is unusable. Only while stopped.
     bool configure(const ServerConfig &config, const ServerHooks &hooks);
     bool start();
-    // Closes everything and wipes the session keys. No Last Wills.
+    // Closes everything and wipes the session keys. No Last Wills, no
+    // goodbye: the way the link ends on purpose is publishWills(), then
+    // goodbye().
     void stop();
+    // Publishes the Last Will of every session and forgets it. Done before the
+    // nodes are told, so what a node publishes elsewhere afterwards is newer.
+    void publishWills();
+    // Stops listening, tells every session DISCONNECT (a connection still in
+    // the handshake gets ERROR REJECTED and BUSY), gives the frames up to
+    // GoodbyeTimeoutMs to leave, then stop()s. The one call here that blocks.
+    void goodbye(LinkReason reason, uint16_t retryAfterS);
     bool listening() const { return listener_ >= 0; }
     uint16_t port() const { return config_.port; }
 
@@ -119,6 +131,11 @@ private:
     bool sendFrame(Session &session, FrameType type, uint16_t messageId, const uint8_t *data, size_t length);
     // REJECTED leaves the session open; every other code ends it.
     void sendError(Session &session, uint16_t messageId, ErrorCode code);
+    // ERROR REJECTED, which every node understands, then BUSY with the reason
+    // and the retry-after. Handshake only; the caller ends the session.
+    void refuse(Session &session, uint16_t messageId, LinkReason reason, uint16_t retryAfterS);
+    // A DISCONNECT or BUSY frame: both carry reason u8, retryAfterS u16.
+    bool sendReason(Session &session, FrameType type, uint16_t messageId, LinkReason reason, uint16_t retryAfterS);
     // `retained` is the wire flag: set on a replay, clear on a live message.
     bool sendMessage(Session &session, const Message &message, bool retained);
     uint8_t *reserve(Session &session, size_t size);

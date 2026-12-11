@@ -27,6 +27,7 @@ MESSAGE = 10
 LAST_WILL = 11
 ACK = 12
 ERROR = 13
+BUSY = 15  # 14 is reserved for FORWARD
 
 AUTH_FAILED = 1
 UNSUPPORTED_VERSION = 2
@@ -43,6 +44,22 @@ ERROR_NAMES = {
     NOT_CONNECTED: "NOT_CONNECTED",
     REJECTED: "REJECTED",
 }
+
+# Why a gateway says goodbye (DISCONNECT) or refuses (BUSY).
+UNSPECIFIED = 0
+DOWNLINK_OFF = 1
+RESTARTING = 2
+STOPPING = 3
+SESSIONS_FULL = 4
+
+REASON_NAMES = {
+    UNSPECIFIED: "UNSPECIFIED",
+    DOWNLINK_OFF: "DOWNLINK_OFF",
+    RESTARTING: "RESTARTING",
+    STOPPING: "STOPPING",
+    SESSIONS_FULL: "SESSIONS_FULL",
+}
+MAX_BUSY_WAIT = 60  # BUSY is not authenticated: it may delay, no more
 
 HEADER = struct.Struct("<HBBHBBH")  # messageId, version, type, cid, frameIndex, totalFrames, dataLength
 HEADER_SIZE = HEADER.size
@@ -88,6 +105,25 @@ class AuthError(GatewayError):
     def __init__(self, message: str = ""):
         self.code = AUTH_FAILED
         LinkError.__init__(self, message or "gateway refused the key (AUTH_FAILED)")
+
+
+class GatewayGoodbye(ConnectionClosed):
+    """The gateway ended the session on purpose. `retry_after` is in seconds."""
+
+    def __init__(self, reason: int, retry_after: int):
+        self.reason, self.retry_after = reason, retry_after
+        super().__init__(f"gateway said goodbye: {REASON_NAMES.get(reason, 'UNSPECIFIED')}, "
+                         f"retry after {retry_after} s")
+
+
+class BusyError(GatewayError):
+    """The gateway refused the connection and said how long to stay away."""
+
+    def __init__(self, reason: int, retry_after: int):
+        self.code = REJECTED
+        self.reason, self.retry_after = reason, min(retry_after, MAX_BUSY_WAIT)
+        LinkError.__init__(self, f"gateway is busy: {REASON_NAMES.get(reason, 'UNSPECIFIED')}, "
+                                 f"retry after {retry_after} s")
 
 
 @dataclass
@@ -145,6 +181,17 @@ def challenge_data(gateway_nonce: bytes, gateway_id: bytes) -> bytes:
 
 def connack_data(heartbeat_ms: int, capabilities: int = 0) -> bytes:
     return struct.pack("<HI", capabilities, heartbeat_ms)
+
+
+def reason_data(reason: int, retry_after: int) -> bytes:
+    """Data of BUSY and of the gateway's DISCONNECT."""
+    return struct.pack("<BH", reason, retry_after)
+
+
+def parse_reason(data: bytes) -> tuple[int, int]:
+    if len(data) < 3:
+        raise ProtocolError("expected a reason and a retry-after")
+    return struct.unpack("<BH", data[:3])
 
 
 # --- topics and messages -----------------------------------------------------

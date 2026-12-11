@@ -81,6 +81,11 @@ namespace NightMare
         // everyone else with silence; validateFrame() reports it as
         // UNSUPPORTED_TYPE and never lets it reach payload handling.
         FORWARD = 14,
+
+        // Gateway to node: "I hear you but cannot serve you now". Answers a
+        // CONNECT (or the AUTH that followed it) in plaintext with cid 0, data
+        // BusyPayload. Never ends a session.
+        BUSY = 15,
     };
 
     struct FrameHeader // 10 bytes
@@ -159,6 +164,41 @@ namespace NightMare
         uint16_t capabilities;
         uint32_t heartbeatMs;
     } __attribute__((packed));
+
+    // --- Goodbye and busy -----------------------------------------------------
+
+    // Why a gateway ends a session (DISCONNECT) or will not start one (BUSY).
+    // A receiver treats a value it does not know like UNSPECIFIED.
+    enum class LinkReason : uint8_t
+    {
+        UNSPECIFIED = 0,
+        DOWNLINK_OFF = 1, // the gateway is turning this link off
+        RESTARTING = 2,   // reboot, firmware update
+        STOPPING = 3,     // the whole gateway service is stopping
+        SESSIONS_FULL = 4,
+    };
+    const char *linkReasonName(uint8_t reason);
+
+    struct BusyPayload // BUSY, gateway -> client, cid 0, messageId echoes CONNECT or AUTH
+    {
+        uint8_t reason;        // LinkReason
+        uint16_t retryAfterS;  // leave this gateway alone for this long
+    } __attribute__((packed));
+    static_assert(sizeof(BusyPayload) == 3, "BUSY must stay 3 bytes");
+
+    constexpr size_t GoodbyeTagSize = 8;
+    // DISCONNECT from the gateway, header.cid = the session it ends. A
+    // DISCONNECT from a client has no data. The tag (EspNowAuth::goodbyeTag)
+    // proves it comes from the gateway of this session: the receive callback
+    // cannot tell whether a frame arrived encrypted, so a client acts on a
+    // DISCONNECT only when the tag verifies.
+    struct GoodbyePayload
+    {
+        uint8_t reason; // LinkReason
+        uint16_t retryAfterS;
+        uint8_t tag[GoodbyeTagSize];
+    } __attribute__((packed));
+    static_assert(sizeof(GoodbyePayload) == 11, "gateway DISCONNECT must stay 11 bytes");
 
     // ERROR payload: one byte.
     enum class ErrorCode : uint8_t

@@ -42,7 +42,7 @@ namespace NightMare
 
         bool knownType(uint8_t type)
         {
-            return type <= static_cast<uint8_t>(FrameType::FORWARD);
+            return type <= static_cast<uint8_t>(FrameType::BUSY);
         }
 
         // Handshake frames run before a session exists and must carry cid 0;
@@ -62,6 +62,7 @@ namespace NightMare
             case FrameType::CONNECT:
             case FrameType::CHALLENGE:
             case FrameType::AUTH:
+            case FrameType::BUSY:
                 return CidRule::ZERO;
             case FrameType::ERROR:
                 return CidRule::ANY; // an INVALID_SESSION reply has no valid cid to carry
@@ -81,7 +82,7 @@ namespace NightMare
             case FrameType::CHALLENGE: return sizeof(ChallengePayload);
             case FrameType::AUTH: return sizeof(AuthPayload);
             case FrameType::CONNACK: return sizeof(ConnAckPayload);
-            case FrameType::DISCONNECT:
+            case FrameType::BUSY: return sizeof(BusyPayload);
             case FrameType::PING:
             case FrameType::PONG:
             case FrameType::ACK:
@@ -126,8 +127,22 @@ namespace NightMare
         case FrameType::ACK: return "ACK";
         case FrameType::ERROR: return "ERROR";
         case FrameType::FORWARD: return "FORWARD";
+        case FrameType::BUSY: return "BUSY";
         }
         return "?";
+    }
+
+    const char *linkReasonName(uint8_t reason)
+    {
+        switch (static_cast<LinkReason>(reason))
+        {
+        case LinkReason::DOWNLINK_OFF: return "downlink turned off";
+        case LinkReason::RESTARTING: return "restarting";
+        case LinkReason::STOPPING: return "stopping";
+        case LinkReason::SESSIONS_FULL: return "session table full";
+        case LinkReason::UNSPECIFIED: break;
+        }
+        return "no reason given";
     }
 
     const char *frameCheckName(FrameCheck check)
@@ -178,6 +193,10 @@ namespace NightMare
         if ((rule == CidRule::ZERO && header.cid != 0) ||
             (rule == CidRule::NONZERO && header.cid == 0))
             return FrameCheck::BAD_CID;
+
+        // A client's DISCONNECT is empty; a gateway's carries GoodbyePayload.
+        if (type == FrameType::DISCONNECT && header.length != 0 && header.length != sizeof(GoodbyePayload))
+            return FrameCheck::BAD_PAYLOAD;
 
         const int fixed = fixedPayloadSize(type);
         if (fixed >= 0 && header.length != static_cast<uint16_t>(fixed))

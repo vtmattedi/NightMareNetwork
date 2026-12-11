@@ -33,6 +33,13 @@ struct GatewayUplink
     bool (*unsubscribe)(const char *filter);
     // The most filters the uplink holds at once; 0 = no limit.
     uint16_t maxFilters;
+
+    // Waits until everything published so far has reached the far side, or the
+    // timeout passes. False on timeout or when the link is down. The one entry
+    // that blocks: the gateway calls it only while closing a downlink, so the
+    // children's Last Wills are upstream before the children are told. May be
+    // null for an uplink whose publish() does not queue.
+    bool (*flush)(uint32_t timeoutMs);
 };
 
 // --- Implemented by the gateway, called by the uplink -------------------------

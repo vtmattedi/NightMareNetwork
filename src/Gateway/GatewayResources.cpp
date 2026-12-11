@@ -13,6 +13,7 @@
 #if NM_GATEWAY_TCP
 #include <Gateway/Tcp/tcpIngress.h>
 #endif
+#include <string>
 
 #ifndef NM_GATEWAY_STATUS_INTERVAL_MS
 #define NM_GATEWAY_STATUS_INTERVAL_MS 5000UL
@@ -25,25 +26,27 @@ ManagedSensor<bool> uplink("gateway:uplink");
 ManagedSensor<int> rxDropped("gateway:rx_dropped");
 ManagedSensor<int> msgsFromLocal("gateway:msgs_from_local");
 ManagedSensor<int> msgsFromRemote("gateway:msgs_from_remote");
-ManagedState<bool> enabled("gateway:enabled");
-ManagedState<bool> espNowPaused("gateway:espnow_paused");
 ManagedState<bool> hardwareTrace("gateway:hardware_trace");
 
-bool writeEnabled(ManagedState<bool> &, const bool &requested)
+// Declared by declare(), for what this gateway has; they live as long as it does.
+ManagedState<bool> *downlinkEspNow = nullptr;
+ManagedState<bool> *downlinkTcp = nullptr;
+ManagedState<bool> *webDashboard = nullptr;
+ManagedSensor<std::string> *webDashboardUrl = nullptr;
+
+bool writeEspNow(ManagedState<bool> &, const bool &requested)
 {
-    NightMareGateway_enable(requested);
-    return true;
+    return NightMareGateway_setDownlink(NightMareDownlink::ESPNOW, requested);
 }
 
-bool writeEspNowPaused(ManagedState<bool> &, const bool &requested)
+bool writeTcp(ManagedState<bool> &, const bool &requested)
 {
-#if NM_GATEWAY_ESPNOW
-    NightMareGateway_pauseEspNow(requested);
-    return true;
-#else
-    (void)requested;
-    return false;
-#endif
+    return NightMareGateway_setDownlink(NightMareDownlink::TCP, requested);
+}
+
+bool writeWebDashboard(ManagedState<bool> &, const bool &requested)
+{
+    return NightMareGateway_setWebDashboard(requested);
 }
 
 bool writeHardwareTrace(ManagedState<bool> &, const bool &requested)
@@ -54,12 +57,7 @@ bool writeHardwareTrace(ManagedState<bool> &, const bool &requested)
 
 struct HandlerInstaller
 {
-    HandlerInstaller()
-    {
-        enabled.onWrite = writeEnabled;
-        espNowPaused.onWrite = writeEspNowPaused;
-        hardwareTrace.onWrite = writeHardwareTrace;
-    }
+    HandlerInstaller() { hardwareTrace.onWrite = writeHardwareTrace; }
 };
 HandlerInstaller handlerInstaller;
 
@@ -78,15 +76,47 @@ void update(R &resource, const T &value)
 
 namespace GatewayResources
 {
+void declare(bool espnow, bool tcp, bool web)
+{
+    if (espnow && downlinkEspNow == nullptr)
+    {
+        downlinkEspNow = new ManagedState<bool>("gateway:downlink:espnow");
+        downlinkEspNow->onWrite = writeEspNow;
+    }
+    if (tcp && downlinkTcp == nullptr)
+    {
+        downlinkTcp = new ManagedState<bool>("gateway:downlink:tcp");
+        downlinkTcp->onWrite = writeTcp;
+    }
+    if (web && webDashboard == nullptr)
+    {
+        webDashboard = new ManagedState<bool>("gateway:web_dashboard");
+        webDashboard->onWrite = writeWebDashboard;
+        webDashboardUrl = new ManagedSensor<std::string>("gateway:web_dashboard:url");
+    }
+}
+
 void tick()
 {
-    // States follow the gateway whoever changed it: these, a GATEWAY command,
+    // States follow the gateway whoever changed them: these, a GATEWAY command,
     // or the application.
-    update(enabled, NightMareGateway_enabled());
-#if NM_GATEWAY_ESPNOW
-    update(espNowPaused, NightMareGateway_espNowPaused());
-#endif
+    if (downlinkEspNow != nullptr)
+        update(*downlinkEspNow, NightMareGateway_downlinkEnabled(NightMareDownlink::ESPNOW));
+    if (downlinkTcp != nullptr)
+        update(*downlinkTcp, NightMareGateway_downlinkEnabled(NightMareDownlink::TCP));
     update(hardwareTrace, NightMareGateway_hardwareTrace());
+    if (webDashboard != nullptr)
+    {
+        update(*webDashboard, NightMareGateway_webDashboardEnabled());
+        const std::string url = NightMareGateway_webDashboardUrl();
+        if (!url.empty())
+            update(*webDashboardUrl, url);
+        else if (webDashboardUrl->available())
+        {
+            webDashboardUrl->setValue(url);
+            webDashboardUrl->setAvailable(false);
+        }
+    }
 
     static bool sampled = false;
     static uint32_t lastMs = 0;

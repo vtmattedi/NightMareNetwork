@@ -181,9 +181,15 @@ void tcpIngress_process(bool ipReady)
     refreshSnapshot();
 }
 
-void tcpIngress_stop()
+void tcpIngress_publishWills()
 {
-    s_server.stop();
+    s_server.publishWills();
+}
+
+void tcpIngress_stop(NightMare::LinkReason reason, uint16_t retryAfterS)
+{
+    s_server.goodbye(reason, retryAfterS);
+    s_server.stop(); // if it never got to listen
     s_busy = false;
     s_nextStartMs = 0;
     s_listening.store(false, std::memory_order_release);

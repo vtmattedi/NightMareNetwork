@@ -54,7 +54,7 @@ keyDown   = HMAC-SHA256(key, "NM-TCP-DOWN" | context)  all 32 bytes, gateway to 
 
 The gateway compares the proof in constant time. On a wrong proof, or a `nsTag` that is not its namespace's, it sends ERROR `AUTH_FAILED` and closes. It also closes a connection that has not authenticated within 5 s.
 
-If the proof is right but there is no free session (and the `clientId` has none to replace), the gateway sends ERROR `REJECTED` and closes.
+If the proof is right but there is no free session (and the `clientId` has none to replace), the gateway sends ERROR `REJECTED` and closes. It SHOULD send [BUSY](#refusal-busy) between the two.
 
 An ERROR sent during the handshake, that is before CONNACK, is not encrypted.
 
@@ -85,6 +85,7 @@ What this gives: nobody without the network key can read, forge, alter, reorder 
 | Type | From | Data |
 | --- | --- | --- |
 | DISCONNECT (5) | node | empty |
+| DISCONNECT (5) | gateway | `reason u8, retryAfter u16`. See [Goodbye](#goodbye-from-the-gateway) |
 | PING (6) / PONG (7) | node / gateway | empty. PONG echoes `messageId` |
 | SUBSCRIBE (8) / UNSUBSCRIBE (9) | node | the topic filter, as bytes |
 | MESSAGE (10) | both | `flags u8` (bit 0 = retained), `topicLength u8`, topic, payload |
@@ -99,10 +100,44 @@ Error codes: 1 `AUTH_FAILED`, 2 `UNSUPPORTED_VERSION`, 3 `INVALID_SESSION`, 4 `I
 - A published topic has no wildcards. A subscribe filter may use MQTT's `+` and `#`.
 - Every session frame carries the `cid` from CONNACK.
 
+## Goodbye from the gateway
+
+A gateway that is about to stop serving the link on purpose (the downlink is switched off, it restarts, it shuts down) SHOULD tell each session before closing it, so the node does not have to wait for a timeout.
+
+For each session it:
+
+1. publishes the session's Last Will, if it has one, and forgets it;
+2. sends DISCONNECT, encrypted like any session frame, with `reason u8, retryAfter u16`;
+3. closes the connection.
+
+It publishes the will because the node really does become unreachable through this gateway. It does so **before** sending DISCONNECT, so that whatever the node publishes over another path afterwards, its `online` status included, is newer than the will.
+
+A node that receives it closes the connection, does not send DISCONNECT back, and SHOULD NOT dial this gateway again for `retryAfter` seconds. A node with another way to the network uses it meanwhile. A node MUST ignore data after the first 3 bytes.
+
+| `reason` | Name | Meaning |
+| --- | --- | --- |
+| 0 | `UNSPECIFIED` | |
+| 1 | `DOWNLINK_OFF` | this link was switched off at the gateway |
+| 2 | `RESTARTING` | the gateway is restarting |
+| 3 | `STOPPING` | the gateway service is stopping |
+| 4 | `SESSIONS_FULL` | no free session |
+
+A node treats a value it does not know as `UNSPECIFIED`.
+
+## Refusal: BUSY
+
+BUSY (type 15) says "I hear you but cannot serve you now". Data: `reason u8, retryAfter u16`, the same as the gateway's DISCONNECT.
+
+It only occurs **in the handshake**, so it is not encrypted, and its `cid` is 0. The gateway sends ERROR `REJECTED` first, then BUSY, then closes: a node that does not know BUSY has already read the ERROR.
+
+A node that has read ERROR `REJECTED` during the handshake MAY read one more frame. If it is BUSY, the node waits `retryAfter` seconds before dialling this gateway again. If the connection just closes, the node uses its normal backoff.
+
+Because BUSY is not authenticated, a node MUST NOT let it do more than delay the next attempt, and SHOULD cap that delay (60 s is enough).
+
 ## Gateway behaviour
 
 - A session silent for 3 heartbeats (`heartbeatMs`, default 15000) is dropped.
-- A session that ends **without** DISCONNECT publishes its Last Will. DISCONNECT discards it.
+- A session that ends **without** a DISCONNECT from the node publishes its Last Will. The node's DISCONNECT discards it. A session the gateway ends with its own DISCONNECT has had its will published first.
 - A new session with the same `clientId` replaces the old one **without** publishing the old will. The old one is only replaced once the new one has authenticated.
 - On SUBSCRIBE the gateway sends the ACK, then the matching retained messages it holds, with the retained flag set. A message forwarded live has the flag clear, as in MQTT, so a live `set` is never mistaken for a retained one (rule SET-1).
 - A retained publish with an empty payload removes what was retained on that topic.

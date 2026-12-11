@@ -4,6 +4,7 @@
 #include "EspNowClient.h"
 #include "NightMareEspNow/Auth.h"
 #include "NightMareEspNow/Frame.h"
+#include "NightMareEspNow/GatewayBackoff.h"
 #include "NightMareEspNow/Radio.h"
 #include "Core/Logs.h"
 #include "Core/DeviceIdentity.h"
@@ -111,7 +112,13 @@ namespace NightMare::EspNowClient
             bool peerEncrypted = false;
             uint64_t deadlineUs = 0;
             uint64_t backoffUntilUs = 0;
+            // Checks that a DISCONNECT comes from the gateway of this session.
+            uint8_t byeKey[Auth::GoodbyeKeySize] = {};
+            bool byeKeySet = false;
         } hs;
+
+        // Gateways that said they are busy or going away. Client task only.
+        GatewayBackoff gatewayBackoff;
 
         // Keyed by cid + messageId: a new session may reuse a messageId, and its
         // fragments must never join a message left over from the old one.
@@ -665,6 +672,8 @@ namespace NightMare::EspNowClient
             clearControl(); // the next session subscribes again from scratch
             Auth::wipe(&hs.clientNonce, sizeof(hs.clientNonce));
             Auth::wipe(&hs.gatewayNonce, sizeof(hs.gatewayNonce));
+            Auth::wipe(hs.byeKey, sizeof(hs.byeKey));
+            hs.byeKeySet = false;
             uint8_t mac[6];
             if (hs.peerEncrypted && gatewayAddress(mac))
             {
@@ -826,7 +835,7 @@ namespace NightMare::EspNowClient
                 if (memcmp(known, from, 6) != 0)
                     return; // another gateway answered our broadcast; we chose this one
             }
-            else if (!setGateway(from))
+            else if (gatewayBackoff.blocked(from, nowUs()) || !setGateway(from))
             {
                 return;
             }
@@ -871,6 +880,7 @@ namespace NightMare::EspNowClient
             Auth::HandshakeContext context = handshakeContext(mac);
             uint8_t lmk[Auth::LmkSize];
             const bool derived = Auth::sessionLmk(Psk, PskLength, context, lmk);
+            hs.byeKeySet = Auth::goodbyeKey(Psk, PskLength, context, hs.byeKey);
             Auth::wipe(&context, sizeof(context));
             Auth::wipe(&hs.clientNonce, sizeof(hs.clientNonce));
             Auth::wipe(&hs.gatewayNonce, sizeof(hs.gatewayNonce));
@@ -958,6 +968,61 @@ namespace NightMare::EspNowClient
             }
         }
 
+        // The gateway is ending our session: leave at once, so routing fails
+        // over now instead of after missed heartbeats.
+        void onDisconnect(const Frame &frame)
+        {
+            const State now = state();
+            if ((now != State::SECURING && now != State::CONNECTED) || frame.header.cid != currentCid() ||
+                frame.header.length != sizeof(GoodbyePayload) || !hs.byeKeySet)
+                return;
+            GoodbyePayload goodbye;
+            memcpy(&goodbye, frame.data, sizeof(goodbye));
+            uint8_t expected[Auth::GoodbyeTagSize];
+            const bool genuine =
+                Auth::goodbyeTag(hs.byeKey, frame.header.cid, goodbye.reason, goodbye.retryAfterS, expected) &&
+                Auth::constantTimeEqual(expected, goodbye.tag, sizeof(expected));
+            if (!genuine)
+            {
+                LOG_WARNING(TagLink, "ignoring a DISCONNECT that does not prove it is from our gateway");
+                return;
+            }
+            uint8_t mac[6];
+            if (!gatewayAddress(mac))
+                return;
+            LOG(TagLink, "gateway %s ended session %u: %s", macText(mac).text, frame.header.cid,
+                linkReasonName(goodbye.reason));
+            gatewayBackoff.block(mac, nowUs(), goodbye.retryAfterS, GatewayBackoff::MaxGoodbyeS);
+            enterSearching();
+        }
+
+        // "I hear you but cannot serve you now." Unauthenticated, so it only
+        // counts as the answer to our own CONNECT or AUTH, never touches an
+        // established session, and costs a bounded wait on that one address.
+        void onBusy(const uint8_t *from, const Frame &frame)
+        {
+            const State now = state();
+            const bool answersConnect = (now == State::SEARCHING || now == State::CONNECTING) &&
+                                        frame.header.messageId == hs.connectId;
+            const bool answersAuth = now == State::AUTHENTICATING && frame.header.messageId == hs.authId;
+            if (!answersConnect && !answersAuth)
+                return;
+            uint8_t known[6];
+            const bool haveGateway = gatewayAddress(known);
+            if (haveGateway && memcmp(known, from, 6) != 0)
+                return;
+            if (gatewayBackoff.blocked(from, nowUs()))
+                return; // already waiting; a repeat does not extend it
+            BusyPayload busy;
+            memcpy(&busy, frame.data, sizeof(busy));
+            LOG(TagLink, "gateway %s is busy (%s), leaving it alone for a while", macText(from).text,
+                linkReasonName(busy.reason));
+            gatewayBackoff.block(from, nowUs(), busy.retryAfterS, GatewayBackoff::MaxBusyS);
+            // Straight back to searching: another gateway may answer.
+            if (haveGateway)
+                enterSearching();
+        }
+
         void handleControl(const RxFrame &rx)
         {
             uint8_t known[6];
@@ -979,7 +1044,8 @@ namespace NightMare::EspNowClient
                     startHandshake();
                     return;
                 }
-                if (state() != State::SEARCHING || haveGateway || nowUs() < hs.backoffUntilUs)
+                if (state() != State::SEARCHING || haveGateway || nowUs() < hs.backoffUntilUs ||
+                    gatewayBackoff.blocked(rx.mac, nowUs()))
                     return;
                 if (!beaconSupports(rx.frame, EspNowFrameVersion::V1))
                 {
@@ -1012,6 +1078,13 @@ namespace NightMare::EspNowClient
             case FrameType::ERROR:
                 if (fromGateway)
                     onError(rx.frame);
+                return;
+            case FrameType::DISCONNECT:
+                if (fromGateway)
+                    onDisconnect(rx.frame);
+                return;
+            case FrameType::BUSY:
+                onBusy(rx.mac, rx.frame);
                 return;
             default:
                 return;
@@ -1180,10 +1253,15 @@ namespace NightMare::EspNowClient
                 if (state() != State::SEARCHING && !fromGateway)
                     return;
                 break;
+            case FrameType::DISCONNECT:
+                if (!fromGateway)
+                    return;
+                break;
             case FrameType::CHALLENGE:
             case FrameType::CONNACK:
             case FrameType::PONG:
             case FrameType::ERROR:
+            case FrameType::BUSY:
                 break;
             default:
                 return;
@@ -1288,6 +1366,7 @@ namespace NightMare::EspNowClient
         setActiveProtocolVersion(nsIdLength > 0 ? NM_PROTOCOL_VERSION_NS : NM_PROTOCOL_VERSION);
 
         hs = Handshake();
+        gatewayBackoff.clear();
         esp_wifi_get_mac(WIFI_IF_STA, hs.selfMac);
         wifi_config_t station = {};
         const bool haveApConfig = esp_wifi_get_config(WIFI_IF_STA, &station) == ESP_OK &&

@@ -37,6 +37,9 @@ namespace NightMare
         // the session exactly as it was -- encryption included.
         uint8_t sessionKey_[16] = {};
         bool hasSessionKey_ = false;
+        // Signs a goodbye DISCONNECT (EspNowAuth::goodbyeKey).
+        uint8_t goodbyeKey_[16] = {};
+        bool hasGoodbyeKey_ = false;
         // A handshake is running for this MAC. The peer is plaintext meanwhile,
         // so nothing is delivered to the session and nothing is accepted from
         // it, until the handshake either proves itself or is abandoned.
@@ -74,7 +77,12 @@ namespace NightMare
         void setSessionKey(const uint8_t *key);
         const uint8_t *sessionKey() const { return sessionKey_; }
         bool hasSessionKey() const { return hasSessionKey_; }
-        void forgetSessionKey();
+        void forgetSessionKey(); // the goodbye key goes with it
+
+        static constexpr size_t GoodbyeKeySize = sizeof(goodbyeKey_);
+        void setGoodbyeKey(const uint8_t *key);
+        const uint8_t *goodbyeKey() const { return goodbyeKey_; }
+        bool hasGoodbyeKey() const { return hasGoodbyeKey_; }
 
         bool isSuspended() const { return suspended_; }
         void suspend() { suspended_ = true; }

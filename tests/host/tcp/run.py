@@ -22,6 +22,7 @@ SRC = ROOT / "src"
 COMMON = [
     "Network/Tcp/NmTcpCodec.cpp",
     "Network/EspNow/NightMareEspNow/Auth.cpp",
+    "Network/EspNow/NightMareEspNow/Frame.cpp",  # linkReasonName
 ]
 SERVER = [
     "Gateway/Tcp/TcpServer.cpp",

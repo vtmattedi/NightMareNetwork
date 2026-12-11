@@ -21,7 +21,7 @@
 namespace
 {
 constexpr char Usage[] =
-    "GATEWAY GET | ENABLE | DISABLE | CLIENTS | ESPNOW GET|PAUSE|RESUME | TRACE GET|ENABLE|DISABLE"
+    "GATEWAY GET | ENABLE | DISABLE (serial only) | CLIENTS | ESPNOW GET | TRACE GET|ENABLE|DISABLE"
     " | MQTT GET | MQTT TEST [bytes [count]] | MQTT LINKDEBUG GET|ENABLE|DISABLE";
 
 NightMareResults answer(const JsonDocument &doc, bool ok, NightmareContext context)
@@ -108,7 +108,7 @@ void addEspNow(JsonObject espnow)
 {
 #if NM_GATEWAY_ESPNOW
     espnow["supported"] = true;
-    espnow["paused"] = NightMareGateway_espNowPaused();
+    espnow["enabled"] = NightMareGateway_downlinkEnabled(NightMareDownlink::ESPNOW);
     espnow["beacon"] = espBroker_beaconActive();
     const uint32_t sinceBeacon = espBroker_secondsSinceLastBeacon();
     if (sinceBeacon == UINT32_MAX)
@@ -125,6 +125,7 @@ void addEspNow(JsonObject espnow)
 #if NM_GATEWAY_TCP
 void addTcp(JsonObject tcp)
 {
+    tcp["enabled"] = NightMareGateway_downlinkEnabled(NightMareDownlink::TCP);
     tcp["listening"] = tcpIngress_listening();
     tcp["port"] = tcpIngress_port();
     tcp["sessions"] = g_tcpIngress.sessionCount();
@@ -180,6 +181,12 @@ NightMareResults status(NightmareContext context)
     addTcp(doc["tcp"].to<JsonObject>());
 #endif
     addMqtt(doc["mqtt"].to<JsonObject>());
+    if (NightMareGateway_hasWebDashboard())
+    {
+        JsonObject web = doc["web"].to<JsonObject>();
+        web["enabled"] = NightMareGateway_webDashboardEnabled();
+        web["url"] = NightMareGateway_webDashboardUrl();
+    }
     JsonObject vault = doc["vault"].to<JsonObject>();
     vault["count"] = NightMareGateway_vaultSize();
     vault["version"] = NightMareGateway_vaultVersion();
@@ -241,12 +248,8 @@ NightMareResults espNow(const NightMareMessage &message, NightmareContext contex
         addEspNow(doc.to<JsonObject>());
         return answer(doc, true, context);
     }
-    if (action == "PAUSE" || action == "RESUME")
-    {
-        NightMareGateway_pauseEspNow(action == "PAUSE");
-        return accepted(context);
-    }
-    return refuse("unknown_espnow_command", context, "GATEWAY ESPNOW GET|PAUSE|RESUME");
+    return refuse("unknown_espnow_command", context,
+                  "GATEWAY ESPNOW GET; switch it with: > gateway:downlink:espnow set false");
 #else
     (void)message;
     return refuse("unsupported", context);
@@ -316,6 +319,10 @@ NightMareResults executeGatewayCommand(const NightMareMessage &message, Nightmar
         return status(context);
     if (verb == "ENABLE" || verb == "DISABLE")
     {
+        // DISABLE takes the uplink down too: from anywhere but the cable, that
+        // would be the last command this gateway ever received.
+        if (verb == "DISABLE" && context.msgSource != NM_CMD_SRC_SERIAL)
+            return refuse("serial_only", context);
         NightMareGateway_enable(verb == "ENABLE");
         return accepted(context);
     }

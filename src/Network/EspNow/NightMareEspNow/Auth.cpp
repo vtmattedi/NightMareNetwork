@@ -12,6 +12,8 @@ namespace NightMare::EspNowAuth
         constexpr char AuthLabel[] = "NM-AUTH";
         constexpr char LmkLabel[] = "NM-LMK";
         constexpr char PmkLabel[] = "NM-PMK";
+        constexpr char GoodbyeKeyLabel[] = "NM-BYEK";
+        constexpr char GoodbyeLabel[] = "NM-BYE";
         constexpr size_t MaxLabelLength = 8;
         constexpr size_t MaxNsFieldLength = 1 + MaxNamespaceLength; // length byte + ID
         constexpr size_t Sha256Size = 32;
@@ -90,6 +92,26 @@ namespace NightMare::EspNowAuth
                     uint8_t out[LmkSize])
     {
         return derive(LmkLabel, psk, pskLength, context, out, LmkSize);
+    }
+
+    bool goodbyeKey(const uint8_t *psk, size_t pskLength, const HandshakeContext &context,
+                    uint8_t out[GoodbyeKeySize])
+    {
+        return derive(GoodbyeKeyLabel, psk, pskLength, context, out, GoodbyeKeySize);
+    }
+
+    bool goodbyeTag(const uint8_t key[GoodbyeKeySize], uint16_t cid, uint8_t reason, uint16_t retryAfterS,
+                    uint8_t out[GoodbyeTagSize])
+    {
+        uint8_t message[sizeof(GoodbyeLabel) - 1 + 5];
+        size_t used = sizeof(GoodbyeLabel) - 1;
+        memcpy(message, GoodbyeLabel, used);
+        message[used++] = static_cast<uint8_t>(cid);
+        message[used++] = static_cast<uint8_t>(cid >> 8);
+        message[used++] = reason;
+        message[used++] = static_cast<uint8_t>(retryAfterS);
+        message[used++] = static_cast<uint8_t>(retryAfterS >> 8);
+        return hmacTruncated(key, GoodbyeKeySize, message, used, out, GoodbyeTagSize);
     }
 
     bool setNamespace(HandshakeContext &context, const char *nsId, size_t nsIdLength)

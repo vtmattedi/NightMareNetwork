@@ -1,6 +1,8 @@
 // The gateway's TCP server (src/Gateway/Tcp/TcpServer.cpp) on a PC, with a
 // minimal gateway core: a retained vault and fan-out to the other sessions.
 // Driven by server_test.py; also useful to point a TCP client at.
+// SIGUSR1 closes the link the way switching the downlink off does (wills, then
+// goodbye) and opens it again a moment later.
 //
 //   server_main <port> <key> [namespace] [heartbeatMs] [sendQueueBytes]
 #include <Gateway/Tcp/TcpServer.h>
@@ -18,6 +20,7 @@ using namespace NightMare::TcpLink;
 static Server s_server;
 static MessageVault s_vault;
 static volatile std::sig_atomic_t s_stop = 0;
+static volatile std::sig_atomic_t s_goodbye = 0;
 
 extern "C" void esp_fill_random(void *buffer, size_t length)
 {
@@ -86,8 +89,20 @@ int main(int argc, char **argv)
         return 1;
     std::signal(SIGTERM, [](int) { s_stop = 1; });
     std::signal(SIGINT, [](int) { s_stop = 1; });
+    std::signal(SIGUSR1, [](int) { s_goodbye = 1; });
     while (!s_stop)
     {
+        if (s_goodbye)
+        {
+            s_goodbye = 0;
+            s_server.publishWills();
+            s_server.goodbye(LinkReason::DOWNLINK_OFF, 10);
+            if (s_server.listening())
+                return 3;
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            if (!s_server.start())
+                return 4;
+        }
         if (!s_server.process())
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }

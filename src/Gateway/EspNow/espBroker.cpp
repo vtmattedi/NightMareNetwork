@@ -38,6 +38,12 @@ static const char *TAG = "espBroker";
 // gone: its last will fires and its cid is released.
 #define HEARTBEAT_MS 15000
 #define SESSION_TIMEOUT_MS (4 * HEARTBEAT_MS)
+// How long a closing link keeps listening, to answer BUSY.
+#define ESPNOW_GOODBYE_LINGER_MS 300
+// A goodbye that the radio did not get acknowledged is sent again.
+#define GOODBYE_SENDS 3
+// What a device is told to wait when the session table is full.
+#define FULL_RETRY_AFTER_S 30
 
 using NightMare::SessionState;
 using NightMare::Device;
@@ -270,6 +276,19 @@ static bool sendError(const MacAddress &mac, uint16_t cid, uint16_t messageId, E
     return sendTo(mac, FrameType::ERROR, messageId, cid, &payload, sizeof(payload));
 }
 
+// "I hear you but cannot serve you now", to a sender that has no session. The
+// peer only exists long enough to send it.
+static void sendBusy(const MacAddress &mac, uint16_t messageId, NightMare::LinkReason reason, uint16_t retryAfterS)
+{
+    const bool known = s_devices.sessionByLink(mac) != NULL || s_devices.pendingFor(mac) != NULL;
+    if (!known && !peerAdd(mac))
+        return;
+    const NightMare::BusyPayload busy{(uint8_t)reason, retryAfterS};
+    sendTo(mac, FrameType::BUSY, messageId, 0, &busy, sizeof(busy));
+    if (!known)
+        peerRemove(mac);
+}
+
 bool espBroker_sendFrame(const Device *device, const Frame &frame)
 {
     if (device == NULL || !device->isConnected())
@@ -353,12 +372,13 @@ static Auth::HandshakeContext handshakeContext(const espDeviceManager::PendingHa
     return context;
 }
 
-static void handleConnect(const MacAddress &mac, const Frame &frame)
+// False for a CONNECT that gets no answer at all: another namespace's, or one
+// claiming a clientMac it was not sent from.
+static bool acceptConnect(const MacAddress &mac, const Frame &frame, MacAddress &clientMac, uint64_t &clientNonce,
+                          uint16_t &capabilities)
 {
     // validateFrame() already sized the payload for the active protocol.
-    uint64_t clientNonce;
-    uint16_t capabilities;
-    MacAddress clientMac = mac; // protocol 0: the sender is the client
+    clientMac = mac; // protocol 0: the sender is the client
     if (s_nsIdLength > 0)
     {
         NightMare::ConnectPayloadV1 connect;
@@ -369,7 +389,7 @@ static void handleConnect(const MacAddress &mac, const Frame &frame)
         {
             s_ignoredFrames++;
             gwCount(g_gatewayStats.ignoredFrames);
-            return;
+            return false;
         }
         // Relay support will relax this explicitly. Until then the proof and
         // LMK may only bind the address the radio says sent the frame, so a
@@ -380,7 +400,7 @@ static void handleConnect(const MacAddress &mac, const Frame &frame)
             LOG_WARNING(TAG, "CONNECT from %s claims another clientMac, ignored", mac.toString().c_str());
             s_ignoredFrames++;
             gwCount(g_gatewayStats.ignoredFrames);
-            return;
+            return false;
         }
         clientNonce = connect.clientNonce;
         capabilities = connect.capabilities;
@@ -392,6 +412,22 @@ static void handleConnect(const MacAddress &mac, const Frame &frame)
         memcpy(&connect, frame.data, sizeof(connect));
         clientNonce = connect.clientNonce;
         capabilities = connect.capabilities;
+    }
+    return true;
+}
+
+static void handleConnect(const MacAddress &mac, const Frame &frame)
+{
+    MacAddress clientMac;
+    uint64_t clientNonce = 0;
+    uint16_t capabilities = 0;
+    if (!acceptConnect(mac, frame, clientMac, clientNonce, capabilities))
+        return;
+    if (s_devices.full(clientMac))
+    {
+        LOG_WARNING(TAG, "Session table full, telling %s we are busy", mac.toString().c_str());
+        sendBusy(mac, frame.header.messageId, NightMare::LinkReason::SESSIONS_FULL, FULL_RETRY_AFTER_S);
+        return;
     }
 
     const uint64_t gatewayNonce = Auth::freshNonce();
@@ -433,15 +469,23 @@ static void handleAuth(const MacAddress &mac, const Frame &frame)
     }
 
     uint8_t lmk[Auth::LmkSize];
-    const bool lmkOk = Auth::sessionLmk(s_psk, s_pskLength, context, lmk);
+    uint8_t byeKey[Auth::GoodbyeKeySize];
+    const bool keysOk = Auth::sessionLmk(s_psk, s_pskLength, context, lmk) &&
+                        Auth::goodbyeKey(s_psk, s_pskLength, context, byeKey);
     Auth::wipe(&context, sizeof(context));
-    Device *device = lmkOk ? s_devices.completeHandshake(mac, nowMs()) : NULL;
+    // The last free session may have gone to someone else since the CONNECT.
+    if (keysOk && s_devices.full(pending->clientMac))
+        sendBusy(mac, frame.header.messageId, NightMare::LinkReason::SESSIONS_FULL, FULL_RETRY_AFTER_S);
+    Device *device = keysOk ? s_devices.completeHandshake(mac, nowMs()) : NULL;
     if (device == NULL)
     {
         Auth::wipe(lmk, sizeof(lmk));
+        Auth::wipe(byeKey, sizeof(byeKey));
         s_devices.abandonHandshake(mac);
         return;
     }
+    device->setGoodbyeKey(byeKey);
+    Auth::wipe(byeKey, sizeof(byeKey));
 
     // CONNACK is the last plaintext frame, so it goes out before the peer is
     // encrypted. The client's encrypted PING that follows finishes the session.
@@ -833,7 +877,67 @@ uint8_t espBroker_deviceCount(void)
     return s_deviceCount.load(std::memory_order_acquire);
 }
 
-void espBroker_shutdown(void)
+void espBroker_publishWills(void)
+{
+    if (!s_beaconActive.load(std::memory_order_acquire))
+        return;
+    for (uint8_t i = 0; i < s_devices.getDeviceCount(); i++)
+    {
+        Device *device = s_devices.deviceAt(i);
+        if (device == NULL || device->state() != SessionState::CONNECTED || !device->hasLastWill())
+            continue;
+        const NightMare::Message will = device->lastWillMessage();
+        device->clearLastWill(); // published once
+        LOG_DEBUG(TAG, "%s is losing this gateway, publishing its last will on '%s'",
+                  device->clientMac().toString().c_str(), will.topic.c_str());
+        espBroker_onMessage(device, will);
+    }
+}
+
+static void sendGoodbye(const Device &device, NightMare::LinkReason reason, uint16_t retryAfterS)
+{
+    NightMare::GoodbyePayload goodbye{(uint8_t)reason, retryAfterS, {}};
+    uint8_t tag[Auth::GoodbyeTagSize];
+    if (!device.hasGoodbyeKey() ||
+        !Auth::goodbyeTag(device.goodbyeKey(), device.cid(), goodbye.reason, retryAfterS, tag))
+        return;
+    memcpy(goodbye.tag, tag, sizeof(tag));
+    // One id for every repeat. The peer is still encrypted, so this is too.
+    const uint16_t messageId = newMessageId();
+    for (int attempt = 0; attempt < GOODBYE_SENDS; attempt++)
+    {
+        if (sendTo(device.linkMac(), FrameType::DISCONNECT, messageId, device.cid(), &goodbye, sizeof(goodbye)) &&
+            s_sendOk.load(std::memory_order_relaxed))
+            return;
+    }
+    LOG_WARNING(TAG, "%s did not acknowledge the goodbye", device.label().c_str());
+}
+
+// A closing link still hears: whoever asks to connect now is told to look
+// elsewhere instead of being left to time out.
+static void answerBusyWhileClosing(NightMare::LinkReason reason, uint16_t retryAfterS)
+{
+    const uint64_t until = nowMs() + ESPNOW_GOODBYE_LINGER_MS;
+    RxPacket packet;
+    while (nowMs() < until)
+    {
+        if (xQueueReceive(s_rxQueue, &packet, pdMS_TO_TICKS(20)) != pdTRUE)
+            continue;
+        Frame frame{};
+        if (NightMare::decodeFrame(frame, packet.data, packet.length) != FrameCheck::OK)
+            continue;
+        const MacAddress mac(packet.mac);
+        const FrameType type = (FrameType)frame.header.type;
+        MacAddress clientMac;
+        uint64_t nonce = 0;
+        uint16_t capabilities = 0;
+        if ((type == FrameType::CONNECT && acceptConnect(mac, frame, clientMac, nonce, capabilities)) ||
+            type == FrameType::AUTH)
+            sendBusy(mac, frame.header.messageId, reason, retryAfterS);
+    }
+}
+
+void espBroker_shutdown(NightMare::LinkReason reason, uint16_t retryAfterS)
 {
     if (!s_beaconActive.exchange(false, std::memory_order_acq_rel))
         return; // never came up, or already down
@@ -841,24 +945,28 @@ void espBroker_shutdown(void)
     for (uint8_t i = 0; i < s_devices.getDeviceCount(); i++)
     {
         const Device *device = s_devices.deviceAt(i);
-        if (device != NULL && device->state() == SessionState::CONNECTED)
-            LOG(TAG, "client disconnected: %s cid=%u (gateway stopped)", device->label().c_str(),
-                     (unsigned)device->cid());
+        if (device == NULL || device->isSuspended() ||
+            (device->state() != SessionState::CONNECTED && device->state() != SessionState::SECURING))
+            continue;
+        sendGoodbye(*device, reason, retryAfterS);
+        LOG(TAG, "client disconnected: %s cid=%u (gateway %s)", device->label().c_str(), (unsigned)device->cid(),
+            NightMare::linkReasonName((uint8_t)reason));
     }
 
-    // Deinit drops every peer when the gateway was the radio's only user. If
-    // the client side keeps ESP-NOW up, our peers are removed one by one.
-    if (Radio::detach(Radio::Role::Gateway))
-        s_devices.removeAllPeers();
-
-    xQueueReset(s_rxQueue);
     for (uint8_t i = 0; i < s_devices.getDeviceCount(); i++)
     {
         const Device *device = s_devices.deviceAt(i);
         if (device != NULL)
             s_reassembly.drop(device->clientMac());
     }
+    s_devices.removeAllPeers();
     s_devices.reset();
+    answerBusyWhileClosing(reason, retryAfterS);
+
+    // Deinit drops every peer when the gateway was the radio's only user. Wi-Fi
+    // itself stays as it is: only ESP-NOW is torn down.
+    Radio::detach(Radio::Role::Gateway);
+    xQueueReset(s_rxQueue);
 
     s_deviceCount.store(0, std::memory_order_release);
     s_subscriberCount.store(0, std::memory_order_release);

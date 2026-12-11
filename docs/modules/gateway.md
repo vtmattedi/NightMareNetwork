@@ -81,6 +81,8 @@ tcpConfig        its port, and a key if not the ESP-NOW one
 mqttClient       run the MQTT uplink (needs NM_GATEWAY_MQTT)
 mqttConfig       uplink REMOTE | LOCAL, host, port, tls, caCertificate,
                  username, password
+webDashboard     the application's local web page: start, stop, url (all
+                 three or none)
 radioReady       whether the Wi-Fi driver is started; defaults to WiFiRadio
                  with the library's Wi-Fi compiled in
 ipReady          whether the station has an address (mqttClient); defaults
@@ -124,20 +126,73 @@ Every gateway publishes the same quick status and accepts the same controls,
 on the normal Resource topics (`<id>/resource/<name>/state`, `/set`):
 
 ```text
-gateway:clients          sensor int   child sessions, ESP-NOW and TCP
-gateway:uplink           sensor bool  MQTT uplink connected
-gateway:rx_dropped       sensor int   ESP-NOW frames dropped (cumulative)
-gateway:msgs_from_local  sensor int   messages from children (cumulative)
-gateway:msgs_from_remote sensor int   messages from the broker (cumulative)
-gateway:enabled          state  bool  the gateway service on/off
-gateway:espnow_paused    state  bool  ESP-NOW side paused (diagnostic)
-gateway:hardware_trace   state  bool  per-hop trace of <device>/hardware
+gateway:clients           sensor int     child sessions, ESP-NOW and TCP
+gateway:uplink            sensor bool    MQTT uplink connected
+gateway:rx_dropped        sensor int     ESP-NOW frames dropped (cumulative)
+gateway:msgs_from_local   sensor int     messages from children (cumulative)
+gateway:msgs_from_remote  sensor int     messages from the broker (cumulative)
+
+gateway:downlink:espnow   state  bool    serve children over ESP-NOW
+gateway:downlink:tcp      state  bool    serve children over TCP
+gateway:web_dashboard     state  bool    the local web page
+gateway:web_dashboard:url sensor string  its address, e.g. http://192.168.1.20/
+gateway:hardware_trace    state  bool    per-hop trace of <device>/hardware
 ```
 
 Sensors refresh every `NM_GATEWAY_STATUS_INTERVAL_MS` (default 5000). The
-states follow the gateway whoever changed it (a `/set`, a `GATEWAY` command,
-the application). Counters wrap at 2^31; consumers derive rates from two
-samples.
+states follow the gateway whoever changed it (a `/set` or the application).
+Counters wrap at 2^31; consumers derive rates from two samples.
+
+## Controls
+
+The four states above are all that can be switched. Each is remembered across
+reboots and is on until someone turns it off. The same switches are
+`NightMareGateway_setDownlink()`, `NightMareGateway_setWebDashboard()` and
+`NightMareGateway_setHardwareTrace()` in code, and from the serial console:
+
+```text
+> gateway:downlink:espnow set false
+> gateway:web_dashboard set true
+> gateway:web_dashboard:url get
+```
+
+**Downlinks.** A build declares one switch per downlink it has: without the TCP
+link there is no `gateway:downlink:tcp`. Switching one off closes it cleanly:
+the children's Last Wills are published, each child is told to leave
+([ESP-NOW](espnow-protocol.md#goodbye-the-gateway-ends-a-session),
+[TCP](tcp-link.md)), and the gateway stops beaconing or listening on it. The
+other downlink, Wi-Fi and MQTT carry on. Switching it on serves again;
+children reconnect by themselves.
+
+**The uplink cannot be switched off.** It has no Resource, because a gateway cut
+off from the broker could not be told to come back. For the same reason, from
+anywhere but the serial console the gateway refuses `GATEWAY DISABLE`,
+`NETWORK WIFI DISABLE` and a `CONFIG SET nightmare:connection:wifi_enabled` to
+anything but true. A gateway whose uplink is ESP-NOW (not built yet) must not
+declare `gateway:downlink:espnow` for that link.
+
+**Web dashboard.** The page belongs to the application; the gateway switches it
+through `NightMareGatewayConfig::webDashboard`:
+
+```cpp
+config.webDashboard.start = startDashboard;   // bool: false is retried later
+config.webDashboard.stop = stopDashboard;
+config.webDashboard.url = dashboardUrl;       // "http://192.168.1.20/", or ""
+```
+
+It runs while the switch is on and the station has an address, also while the
+gateway service is stopped. All three hooks are called from the gateway tick.
+`gateway:web_dashboard:url` is unavailable while the page is not running. An
+application without the hooks declares neither Resource.
+
+## Closing and restarting
+
+Whenever a downlink ends on purpose (its switch, `GATEWAY DISABLE`, or any
+`esp_restart()`, which covers `REBOOT` and OTA updates), the children are told
+first and their wills go upstream. The restart case uses an ESP-IDF shutdown
+handler, so it holds whoever calls `esp_restart()`; it adds up to about 2 s to a
+restart. A crash or power cut is covered by heartbeats and the gateway's own MQTT
+Last Will, as before.
 
 ## As a NightMare device
 
@@ -163,8 +218,8 @@ runs in the gateway tick like everything else.
 
 Besides the common built-ins (`ADOPT`, `TIMEZONE`, `CONFIG`, `>` Resource
 commands, ...), the gateway adds the `GATEWAY` family (`Gateway/GatewayCommands`)
-for its own operation: status, enable/disable, ESP-NOW sessions and pause, the
-hardware trace and MQTT diagnostics. See
+for its own operation: status, enable/disable (disable from serial only),
+sessions, the hardware trace and MQTT diagnostics. See
 [GATEWAY commands](../protocols/commands.md#gateway).
 
 ## Logging

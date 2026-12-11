@@ -76,6 +76,9 @@ public:
     PendingHandshake *beginHandshake(const MacAddress &linkMac, const MacAddress &clientMac, uint64_t clientNonce,
                                      uint16_t capabilities, uint64_t gatewayNonce, uint64_t nowMs);
     PendingHandshake *pendingFor(const MacAddress &linkMac);
+    // No room for a session for this client: the table is full and it has none
+    // to replace. The gateway answers BUSY instead of starting a handshake.
+    bool full(const MacAddress &clientMac);
     // Failed or expired: forgets the nonces, and puts a suspended session back
     // exactly as it was, encryption included. Without one, forgets the peer.
     void abandonHandshake(const MacAddress &linkMac);

@@ -78,6 +78,7 @@ class FakeGateway:
         self._lock = threading.RLock()
         self._listener: Optional[socket.socket] = None
         self._running = False
+        self.full_retry_after = 30
 
     # --- lifecycle -----------------------------------------------------------
 
@@ -107,6 +108,28 @@ class FakeGateway:
         deadline = time.monotonic() + 2
         while self._sockets and time.monotonic() < deadline:
             time.sleep(0.01)
+
+    def goodbye(self, reason: int = p.DOWNLINK_OFF, retry_after: int = 10) -> None:
+        """Closes the link on purpose: publishes every will, then tells each node."""
+        with self._lock:
+            self._running = False
+            sessions = list(self._sessions.values())
+            for session in sessions:
+                will, session.will = session.will, None
+                if will:
+                    self._route(*will, source=session)
+            self._sessions.clear()
+        self._thread.join(2)
+        for session in sessions:
+            try:
+                session.send(p.DISCONNECT, p.reason_data(reason, retry_after))
+            except p.LinkError:
+                pass
+            p.shut(session.sock, socket.SHUT_WR)
+        deadline = time.monotonic() + 1
+        while self._sockets and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.stop()
 
     def __enter__(self) -> "FakeGateway":
         return self.start()
@@ -191,6 +214,9 @@ class FakeGateway:
             old = self._sessions.get(client_id)
             if old is None and len(self._sessions) >= self.max_sessions:
                 refuse(p.REJECTED, auth.message_id)
+                p.send_bytes(sock, p.encode_plain(p.Frame(
+                    p.BUSY, auth.message_id, 0,
+                    p.reason_data(p.SESSIONS_FULL, self.full_retry_after)), version))
                 return None
             if old is not None:
                 old.will = None  # replaced, not lost

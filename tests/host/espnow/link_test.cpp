@@ -1,0 +1,530 @@
+// The real ESP-NOW client (EspNowClient.cpp) against the real gateway broker
+// (espBroker.cpp) on a PC, over a fake radio with a clock the test moves. What
+// is checked here is how a link ends: the goodbye, BUSY, and who may send them.
+// The radio's own encryption is not modelled.
+//
+// Built and run by run.py.
+
+#include <string>
+// Included, not linked: the test drives the client task's functions by hand.
+#include <Network/EspNow/EspNowClient.cpp>
+
+#include <Gateway/EspNow/espBroker.h>
+#include <Gateway/NightMareGateway.h>
+#include <Gateway/GatewayState.h>
+#include <Gateway/HardwareTrace.h>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+using namespace NightMare;
+namespace Client = NightMare::EspNowClient;
+
+// --- The fake board ------------------------------------------------------------
+
+static uint64_t s_nowUs = 1000000;
+int64_t esp_timer_get_time() { return static_cast<int64_t>(s_nowUs); }
+void hostAdvanceMs(uint32_t ms) { s_nowUs += static_cast<uint64_t>(ms) * 1000; }
+
+extern "C" void esp_fill_random(void *buffer, size_t length)
+{
+    static uint32_t state = 12345;
+    for (size_t i = 0; i < length; ++i)
+    {
+        state = state * 1103515245 + 12345;
+        static_cast<uint8_t *>(buffer)[i] = static_cast<uint8_t>(state >> 16);
+    }
+}
+
+namespace NightMare
+{
+const std::string &Namespace()
+{
+    static const std::string ns = "home";
+    return ns;
+}
+}
+
+static const uint8_t ClientMac[6] = {0x02, 0, 0, 0, 0, 0x01};
+static const uint8_t GatewayMac[6] = {0x02, 0, 0, 0, 0, 0xAA};
+static const uint8_t StrangerMac[6] = {0x02, 0, 0, 0, 0, 0xEE};
+static const uint8_t *s_nextOwnMac = ClientMac;
+
+esp_err_t esp_wifi_get_mac(wifi_interface_t, uint8_t *mac)
+{
+    memcpy(mac, s_nextOwnMac, 6);
+    return ESP_OK;
+}
+
+// --- The fake radio --------------------------------------------------------------
+
+struct Packet
+{
+    bool fromGateway;
+    uint8_t to[6];
+    std::vector<uint8_t> bytes;
+};
+
+static std::vector<Packet> s_air;     // sent, not yet delivered
+static std::vector<Packet> s_history; // everything ever sent
+static EspNowRadio::ReceiveCallback s_receive[2];
+static EspNowRadio::SendCallback s_sent[2];
+static int s_sender = 0;
+
+namespace NightMare::EspNowRadio
+{
+bool attach(Role role, const uint8_t[16], ReceiveCallback onReceive, SendCallback onSent)
+{
+    s_receive[static_cast<int>(role)] = onReceive;
+    s_sent[static_cast<int>(role)] = onSent;
+    return true;
+}
+bool detach(Role role)
+{
+    s_receive[static_cast<int>(role)] = nullptr;
+    return false;
+}
+bool attached(Role role) { return s_receive[static_cast<int>(role)] != nullptr; }
+void setClientLink(const uint8_t *) {}
+SendScope::SendScope(Role role) { s_sender = static_cast<int>(role); }
+SendScope::~SendScope() {}
+}
+
+esp_err_t esp_now_send(const uint8_t *mac, const uint8_t *data, size_t length)
+{
+    Packet packet;
+    packet.fromGateway = s_sender == static_cast<int>(EspNowRadio::Role::Gateway);
+    memcpy(packet.to, mac, 6);
+    packet.bytes.assign(data, data + length);
+    s_air.push_back(packet);
+    s_history.push_back(packet);
+    if (s_sent[s_sender] != nullptr)
+        s_sent[s_sender](nullptr, ESP_NOW_SEND_SUCCESS);
+    return ESP_OK;
+}
+
+static void receive(int role, const uint8_t *from, const uint8_t *data, size_t length)
+{
+    if (s_receive[role] == nullptr)
+        return;
+    uint8_t source[6];
+    memcpy(source, from, 6);
+    wifi_pkt_rx_ctrl_t control = {-40};
+    esp_now_recv_info_t info = {source, nullptr, &control};
+    s_receive[role](&info, data, static_cast<int>(length));
+}
+
+static const uint8_t Broadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+static void deliverAir()
+{
+    std::vector<Packet> flying;
+    flying.swap(s_air);
+    for (const Packet &packet : flying)
+    {
+        const uint8_t *target = packet.fromGateway ? ClientMac : GatewayMac;
+        if (memcmp(packet.to, target, 6) != 0 && memcmp(packet.to, Broadcast, 6) != 0)
+            continue;
+        receive(packet.fromGateway ? 0 : 1, packet.fromGateway ? GatewayMac : ClientMac, packet.bytes.data(),
+                packet.bytes.size());
+    }
+}
+
+// What the client task does when woken.
+static void runClient()
+{
+    Client::RxFrame rx;
+    while (xQueueReceive(Client::controlQueue, &rx, 0) == pdTRUE)
+        Client::handleControl(rx);
+    Client::runTimers();
+    Client::retryControl();
+}
+
+// Both boards run for `ms`, 100 ms at a time.
+static void run(uint32_t ms)
+{
+    for (uint32_t passed = 0; passed < ms; passed += 100)
+    {
+        for (int round = 0; round < 4; ++round)
+        {
+            deliverAir();
+            runClient();
+            if (espBroker_beaconActive())
+                espBroker_process();
+        }
+        hostAdvanceMs(100);
+    }
+}
+
+// --- The gateway around the broker -------------------------------------------------
+
+static std::vector<std::string> s_published; // "topic=payload"
+
+void espBroker_onMessage(Device *, Message message)
+{
+    s_published.push_back(message.topic + "=" + std::string(message.payload.begin(), message.payload.end()));
+}
+void espBroker_onSubscribe(const Device *, const std::string &) {}
+void NightMareGateway_wake() {}
+bool NightMareGateway_hardwareTrace() { return false; }
+namespace GatewayState
+{
+const std::string &id()
+{
+    static const std::string value = "ESP-NM-GATEWAY";
+    return value;
+}
+const std::string &generation()
+{
+    static const std::string value = "0123456789abcdef";
+    return value;
+}
+}
+
+// --- Checks ------------------------------------------------------------------------
+
+static int s_checks = 0;
+static int s_failures = 0;
+#define CHECK(condition)                                         \
+    do                                                           \
+    {                                                            \
+        ++s_checks;                                              \
+        if (!(condition))                                        \
+        {                                                        \
+            ++s_failures;                                        \
+            printf("FAIL line %d: %s\n", __LINE__, #condition);  \
+        }                                                        \
+    } while (0)
+
+static const uint8_t Key[] = NM_ESPNOW_PSK;
+
+static void startGateway()
+{
+    s_nextOwnMac = GatewayMac;
+    CHECK(espBroker_init(Key, sizeof(Key) - 1));
+}
+
+static void connectClient(uint32_t withinMs = 10000)
+{
+    run(withinMs);
+    CHECK(Client::state() == Client::State::CONNECTED);
+}
+
+// The newest frame of a type the gateway has sent.
+static const Packet *lastFromGateway(FrameType type)
+{
+    for (size_t i = s_history.size(); i-- > 0;)
+        if (s_history[i].fromGateway && s_history[i].bytes[3] == static_cast<uint8_t>(type))
+            return &s_history[i];
+    return nullptr;
+}
+
+static void injectToClient(const uint8_t *from, const Frame &frame)
+{
+    receive(0, from, reinterpret_cast<const uint8_t *>(&frame), frameSize(frame));
+    runClient();
+}
+
+template <typename T>
+static Frame build(FrameType type, uint16_t messageId, uint16_t cid, const T &payload)
+{
+    Frame frame{};
+    CHECK(makeFrame(frame, type, messageId, cid, &payload, sizeof(payload)));
+    return frame;
+}
+
+static Frame buildEmpty(FrameType type, uint16_t messageId, uint16_t cid)
+{
+    Frame frame{};
+    CHECK(makeFrame(frame, type, messageId, cid, nullptr, 0));
+    return frame;
+}
+
+// --- Tests -------------------------------------------------------------------------
+
+// What a receiver makes of a frame of this type, session id and data length.
+static FrameCheck received(uint8_t type, uint16_t cid, size_t length)
+{
+    Frame frame{};
+    const uint8_t data[16] = {};
+    CHECK(makeFrame(frame, static_cast<FrameType>(type), 1, cid, data, length));
+    return validateFrame(reinterpret_cast<const uint8_t *>(&frame), frameSize(frame));
+}
+
+static void testFrames()
+{
+    const uint8_t busy = static_cast<uint8_t>(FrameType::BUSY);
+    const uint8_t bye = static_cast<uint8_t>(FrameType::DISCONNECT);
+    CHECK(busy == 15 && sizeof(BusyPayload) == 3 && sizeof(GoodbyePayload) == 11);
+    CHECK(received(busy, 0, 3) == FrameCheck::OK);
+    CHECK(received(busy, 5, 3) == FrameCheck::BAD_CID); // BUSY has no session
+    CHECK(received(busy, 0, 2) == FrameCheck::BAD_PAYLOAD);
+    CHECK(received(bye, 5, 0) == FrameCheck::OK);  // the device's
+    CHECK(received(bye, 5, 11) == FrameCheck::OK); // the gateway's
+    CHECK(received(bye, 5, 3) == FrameCheck::BAD_PAYLOAD);
+    CHECK(received(bye, 0, 11) == FrameCheck::BAD_CID);
+    // A type from the future is told apart from a broken frame, and dropped.
+    CHECK(received(16, 0, 3) == FrameCheck::UNKNOWN_TYPE);
+    CHECK(std::string(linkReasonName(1)) != linkReasonName(2));
+    CHECK(linkReasonName(200) != nullptr);
+}
+
+// The goodbye proof as docs/modules/espnow-protocol.md writes it, computed
+// separately (Python, hashlib/hmac) from the same inputs.
+static void testGoodbyeVector()
+{
+    static const uint8_t byeKey[EspNowAuth::GoodbyeKeySize] = {0xc6, 0xed, 0xad, 0xc1, 0x7b, 0x5b, 0x80, 0x98, 0x4a, 0x18, 0x68, 0xf9, 0x25, 0xb8, 0xc2, 0x39};
+    static const uint8_t tag[EspNowAuth::GoodbyeTagSize] = {0x80, 0xc4, 0x69, 0xfa, 0x9c, 0x9b, 0xf6, 0xe9};
+    EspNowAuth::HandshakeContext context{};
+    EspNowAuth::setNamespace(context, "home", 4);
+    memcpy(context.clientMac, ClientMac, 6);
+    memcpy(context.gatewayMac, GatewayMac, 6);
+    context.clientNonce = 0x1122334455667788ull;
+    context.gatewayNonce = 0x99AABBCCDDEEFF00ull;
+    uint8_t derived[EspNowAuth::GoodbyeKeySize];
+    uint8_t made[EspNowAuth::GoodbyeTagSize];
+    CHECK(EspNowAuth::goodbyeKey(Key, sizeof(Key) - 1, context, derived));
+    CHECK(memcmp(derived, byeKey, sizeof(byeKey)) == 0);
+    CHECK(EspNowAuth::goodbyeTag(derived, 0x1234, 2, 3, made));
+    CHECK(memcmp(made, tag, sizeof(tag)) == 0);
+}
+
+static void testBackoff()
+{
+    GatewayBackoff backoff;
+    const uint8_t a[6] = {1}, b[6] = {2};
+    backoff.block(a, 0, 10, GatewayBackoff::MaxBusyS);
+    CHECK(backoff.blocked(a, 9999999));
+    CHECK(!backoff.blocked(a, 10000000));
+    CHECK(!backoff.blocked(b, 0));
+    backoff.block(b, 0, 65535, GatewayBackoff::MaxBusyS); // capped
+    CHECK(backoff.blocked(b, 29999999));
+    CHECK(!backoff.blocked(b, 30000000));
+    backoff.block(a, 0, 0, GatewayBackoff::MaxBusyS); // at least a second
+    backoff.clear();
+    CHECK(!backoff.blocked(a, 0));
+    // A flood of addresses cannot grow it.
+    for (int i = 0; i < 100; ++i)
+    {
+        const uint8_t mac[6] = {9, static_cast<uint8_t>(i)};
+        backoff.block(mac, 0, 5, GatewayBackoff::MaxBusyS);
+        CHECK(backoff.blocked(mac, 0));
+    }
+}
+
+static void testGoodbye()
+{
+    connectClient();
+    const uint16_t session = Client::sessionId();
+    const char will[] = "offline";
+    CHECK(Client::setLastWill("node/status", reinterpret_cast<const uint8_t *>(will), strlen(will), true));
+    run(1000);
+
+    // Nobody can end the session without the session's proof.
+    injectToClient(GatewayMac, buildEmpty(FrameType::DISCONNECT, 7, session));
+    GoodbyePayload forged{static_cast<uint8_t>(LinkReason::DOWNLINK_OFF), 60, {1, 2, 3, 4, 5, 6, 7, 8}};
+    injectToClient(GatewayMac, build(FrameType::DISCONNECT, 8, session, forged));
+    injectToClient(StrangerMac, build(FrameType::DISCONNECT, 9, session, forged));
+    CHECK(Client::state() == Client::State::CONNECTED);
+
+    // Nor does a BUSY touch an established session.
+    const BusyPayload busy{static_cast<uint8_t>(LinkReason::SESSIONS_FULL), 30};
+    injectToClient(GatewayMac, build(FrameType::BUSY, Client::hs.connectId, 0, busy));
+    injectToClient(GatewayMac, build(FrameType::BUSY, Client::hs.authId, 0, busy));
+    CHECK(Client::state() == Client::State::CONNECTED);
+
+    s_published.clear();
+    espBroker_publishWills();
+    CHECK(s_published.size() == 1 && s_published[0] == "node/status=offline");
+    s_air.clear();
+    const uint64_t before = s_nowUs;
+    espBroker_shutdown(LinkReason::DOWNLINK_OFF, 10);
+    CHECK(s_nowUs - before < 1000000);
+    CHECK(!espBroker_beaconActive());
+    CHECK(s_published.size() == 1); // once
+
+    const Packet *goodbye = lastFromGateway(FrameType::DISCONNECT);
+    CHECK(goodbye != nullptr && goodbye->bytes.size() == FrameHeaderSize + sizeof(GoodbyePayload));
+    const std::vector<uint8_t> captured = goodbye != nullptr ? goodbye->bytes : std::vector<uint8_t>();
+    // The client leaves at once: no heartbeat has to be missed.
+    deliverAir();
+    runClient();
+    CHECK(Client::state() == Client::State::SEARCHING);
+
+    // The gateway comes straight back, but was told to be left alone for 10 s.
+    startGateway();
+    run(8000);
+    CHECK(Client::state() != Client::State::CONNECTED);
+    connectClient(10000);
+
+    // The old goodbye, replayed into the new session, does nothing.
+    receive(0, GatewayMac, captured.data(), captured.size());
+    runClient();
+    CHECK(Client::state() == Client::State::CONNECTED);
+    // Even with the new session's cid written into it.
+    std::vector<uint8_t> rewritten = captured;
+    const uint16_t now = Client::sessionId();
+    memcpy(&rewritten[4], &now, sizeof(now));
+    receive(0, GatewayMac, rewritten.data(), rewritten.size());
+    runClient();
+    CHECK(Client::state() == Client::State::CONNECTED);
+}
+
+// Ends the session so the next test starts from a client that is searching.
+static void closeAndForget()
+{
+    espBroker_publishWills();
+    espBroker_shutdown(LinkReason::DOWNLINK_OFF, 1);
+    deliverAir();
+    runClient();
+    CHECK(Client::state() == Client::State::SEARCHING);
+    s_air.clear();
+    hostAdvanceMs(2000);
+    Client::gatewayBackoff.clear();
+}
+
+static void testBusyWhileClosing()
+{
+    closeAndForget();
+    startGateway();
+    // The client asks to connect, and the downlink is switched off before the
+    // gateway gets to it.
+    Client::hs.deadlineUs = 0;
+    runClient();
+    CHECK(!s_air.empty());
+    deliverAir();
+    espBroker_shutdown(LinkReason::DOWNLINK_OFF, 20);
+    const Packet *busy = lastFromGateway(FrameType::BUSY);
+    CHECK(busy != nullptr);
+    deliverAir();
+    runClient();
+    CHECK(Client::gatewayBackoff.blocked(GatewayMac, s_nowUs));
+    CHECK(Client::state() == Client::State::SEARCHING);
+    // Its beacons and challenges are ignored meanwhile.
+    startGateway();
+    run(15000);
+    CHECK(Client::state() == Client::State::SEARCHING);
+    connectClient(10000);
+}
+
+static void testBusyFromStranger()
+{
+    closeAndForget();
+    // A stranger that guesses nothing is ignored.
+    const BusyPayload busy{static_cast<uint8_t>(LinkReason::SESSIONS_FULL), 65535};
+    injectToClient(StrangerMac, build(FrameType::BUSY, static_cast<uint16_t>(Client::hs.connectId + 1000), 0, busy));
+    CHECK(!Client::gatewayBackoff.blocked(StrangerMac, s_nowUs));
+    // One that heard our CONNECT costs us that address, for 30 s at most.
+    Client::hs.deadlineUs = 0;
+    runClient();
+    s_air.clear();
+    injectToClient(StrangerMac, build(FrameType::BUSY, Client::hs.connectId, 0, busy));
+    CHECK(Client::gatewayBackoff.blocked(StrangerMac, s_nowUs));
+    CHECK(Client::gatewayBackoff.blocked(StrangerMac, s_nowUs + 29000000));
+    CHECK(!Client::gatewayBackoff.blocked(StrangerMac, s_nowUs + 31000000));
+    CHECK(!Client::gatewayBackoff.blocked(GatewayMac, s_nowUs));
+    // The real gateway still gets us.
+    startGateway();
+    connectClient();
+}
+
+// A device that only does the handshake, to fill the session table.
+static bool fakeDevice(uint8_t number)
+{
+    const uint8_t mac[6] = {0x02, 0, 0, 0, 1, number};
+    ConnectPayloadV1 connect{};
+    connect.clientNonce = 1000u + number;
+    connect.nsTag = Client::nsTag;
+    memcpy(connect.clientMac, mac, 6);
+    const Frame hello = build(FrameType::CONNECT, 100, 0, connect);
+    s_air.clear();
+    receive(1, mac, reinterpret_cast<const uint8_t *>(&hello), frameSize(hello));
+    espBroker_process();
+    const Packet *challenge = lastFromGateway(FrameType::CHALLENGE);
+    if (challenge == nullptr || memcmp(challenge->to, mac, 6) != 0)
+        return false;
+    ChallengePayload payload;
+    memcpy(&payload, challenge->bytes.data() + FrameHeaderSize, sizeof(payload));
+    EspNowAuth::HandshakeContext context{};
+    EspNowAuth::setNamespace(context, "home", 4);
+    memcpy(context.clientMac, mac, 6);
+    memcpy(context.gatewayMac, GatewayMac, 6);
+    context.clientNonce = connect.clientNonce;
+    context.gatewayNonce = payload.gatewayNonce;
+    AuthPayload auth{};
+    if (!EspNowAuth::authProof(Key, sizeof(Key) - 1, context, auth.proof))
+        return false;
+    const Frame proof = build(FrameType::AUTH, 101, 0, auth);
+    s_air.clear();
+    receive(1, mac, reinterpret_cast<const uint8_t *>(&proof), frameSize(proof));
+    espBroker_process();
+    const bool accepted = !s_air.empty() && s_air.back().bytes[3] == static_cast<uint8_t>(FrameType::CONNACK);
+    s_air.clear();
+    return accepted;
+}
+
+static void testSessionsFull()
+{
+    closeAndForget();
+    startGateway();
+    int filled = 0;
+    while (filled < 200 && fakeDevice(static_cast<uint8_t>(filled)))
+        ++filled;
+    CHECK(filled > 0 && filled < 200);
+    printf("session table holds %d\n", filled);
+    s_air.clear();
+    s_history.clear();
+    Client::hs.deadlineUs = 0;
+    runClient();
+    deliverAir();
+    espBroker_process();
+    const Packet *busy = lastFromGateway(FrameType::BUSY);
+    CHECK(busy != nullptr);
+    if (busy != nullptr)
+    {
+        BusyPayload payload;
+        memcpy(&payload, busy->bytes.data() + FrameHeaderSize, sizeof(payload));
+        CHECK(payload.reason == static_cast<uint8_t>(LinkReason::SESSIONS_FULL));
+        CHECK(payload.retryAfterS == 30);
+    }
+    deliverAir();
+    runClient();
+    CHECK(Client::gatewayBackoff.blocked(GatewayMac, s_nowUs));
+    CHECK(Client::state() == Client::State::SEARCHING);
+}
+
+static void testRestartReason()
+{
+    closeAndForget();
+    startGateway();
+    connectClient();
+    espBroker_shutdown(LinkReason::RESTARTING, 3);
+    deliverAir();
+    runClient();
+    CHECK(Client::state() == Client::State::SEARCHING);
+    startGateway(); // back after the restart
+    run(2000);
+    CHECK(Client::state() != Client::State::CONNECTED);
+    connectClient(10000);
+    // Shutting down twice, or when never up, is harmless.
+    espBroker_shutdown(LinkReason::STOPPING, 10);
+    espBroker_shutdown(LinkReason::STOPPING, 10);
+    espBroker_publishWills();
+}
+
+int main()
+{
+    testBackoff();
+    testGoodbyeVector();
+    s_nextOwnMac = ClientMac;
+    CHECK(Client::begin());
+    startGateway();
+    testFrames();
+    testGoodbye();
+    testBusyWhileClosing();
+    testBusyFromStranger();
+    testSessionsFull();
+    testRestartReason();
+    printf("espnow link: %d checks, %d failure(s)\n", s_checks, s_failures);
+    return s_failures == 0 ? 0 : 1;
+}

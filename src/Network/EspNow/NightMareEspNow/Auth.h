@@ -58,6 +58,18 @@ namespace NightMare::EspNowAuth
                    uint8_t out[ProofSize]);
     bool sessionLmk(const uint8_t *psk, size_t pskLength, const HandshakeContext &context,
                     uint8_t out[LmkSize]);
+    // Lets a client check that a DISCONNECT comes from the gateway of its
+    // session. The key is derived per session from the same inputs as the LMK,
+    //     key = first16(HMAC-SHA256(PSK, "NM-BYEK" | [nsId] | MACs | nonces))
+    //     tag = first8(HMAC-SHA256(key, "NM-BYE" | cid u16 | reason u8 | retryAfterS u16))
+    // (little-endian), so a tag is worth nothing in any other session.
+    constexpr size_t GoodbyeKeySize = 16;
+    constexpr size_t GoodbyeTagSize = 8;
+    bool goodbyeKey(const uint8_t *psk, size_t pskLength, const HandshakeContext &context,
+                    uint8_t out[GoodbyeKeySize]);
+    bool goodbyeTag(const uint8_t key[GoodbyeKeySize], uint16_t cid, uint8_t reason, uint16_t retryAfterS,
+                    uint8_t out[GoodbyeTagSize]);
+
     // Same on every node of the network; set once, right after esp_now_init().
     // The short form is the protocol 0 PMK. The namespaced form binds the ID:
     //     PMK = first16(HMAC-SHA256(key, "NM-PMK" | len(nsId) | nsId))

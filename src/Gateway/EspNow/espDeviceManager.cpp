@@ -41,6 +41,7 @@ espDeviceManager::Admission espDeviceManager::admit(const MacAddress &linkMac, c
     case FrameType::BEACON:    // another gateway, or our own echo
     case FrameType::CHALLENGE: // only a gateway sends these
     case FrameType::CONNACK:
+    case FrameType::BUSY:
         return {Verdict::IGNORE, nullptr};
     default:
         break;
@@ -80,6 +81,11 @@ espDeviceManager::PendingHandshake *espDeviceManager::pendingFor(const MacAddres
         if (entry.active && entry.mac == mac)
             return &entry;
     return nullptr;
+}
+
+bool espDeviceManager::full(const MacAddress &clientMac)
+{
+    return devices.size() >= MaxDevices && sessionFor(clientMac) == nullptr;
 }
 
 espDeviceManager::PendingHandshake *espDeviceManager::beginHandshake(const MacAddress &mac, const MacAddress &clientMac,
@@ -177,7 +183,7 @@ Device *espDeviceManager::completeHandshake(const MacAddress &mac, uint64_t nowM
     // room in the table.
     const MacAddress clientMac = entry->clientMac;
     Device *previous = sessionFor(clientMac);
-    if (previous == nullptr && devices.size() >= MaxDevices)
+    if (full(clientMac))
     {
         LOG_WARNING(TAG, "Session table full, refusing %s", mac.toString().c_str());
         abandonHandshake(mac);

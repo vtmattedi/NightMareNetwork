@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -306,6 +307,19 @@ void Server::sendError(Session &session, uint16_t messageId, ErrorCode code)
             true);
 }
 
+bool Server::sendReason(Session &session, FrameType type, uint16_t messageId, LinkReason reason, uint16_t retryAfterS)
+{
+    const uint8_t data[3] = {static_cast<uint8_t>(reason), static_cast<uint8_t>(retryAfterS),
+                             static_cast<uint8_t>(retryAfterS >> 8)};
+    return sendFrame(session, type, messageId, data, sizeof(data));
+}
+
+void Server::refuse(Session &session, uint16_t messageId, LinkReason reason, uint16_t retryAfterS)
+{
+    sendError(session, messageId, ErrorCode::REJECTED);
+    sendReason(session, FrameType::BUSY, messageId, reason, retryAfterS);
+}
+
 bool Server::sendMessage(Session &session, const Message &message, bool retained)
 {
     if (session.dead || !session.authenticated || !validPublishTopic(message.topic.data(), message.topic.size()))
@@ -416,6 +430,95 @@ void Server::expire()
             end(*session, "silent for 3 heartbeats", true);
         }
     }
+}
+
+void Server::publishWills()
+{
+    // Sessions that already ended publish theirs first.
+    reap();
+    for (size_t i = 0; i < sessions_.size(); ++i)
+    {
+        Session &session = *sessions_[i];
+        if (session.dead || !session.authenticated || !session.hasWill)
+            continue;
+        session.hasWill = false;
+        Message will = std::move(session.will);
+        session.will = Message();
+        hooks_.publish(&session, std::move(will));
+    }
+    reap();
+}
+
+void Server::goodbye(LinkReason reason, uint16_t retryAfterS)
+{
+    if (!listening())
+        return;
+    close(listener_);
+    listener_ = -1;
+    publishWills();
+
+    for (std::unique_ptr<Session> &session : sessions_)
+    {
+        if (session->dead)
+            continue;
+        if (session->authenticated)
+        {
+            sendReason(*session, FrameType::DISCONNECT, newMessageId(), reason, retryAfterS);
+            LOG(TAG, "client disconnected: %s cid=%u (gateway %s)", session->label().c_str(), (unsigned)session->cid,
+                NightMare::linkReasonName(static_cast<uint8_t>(reason)));
+        }
+        else
+        {
+            refuse(*session, 0, reason, retryAfterS);
+        }
+    }
+
+    // Each connection: send what is queued, close our direction, then read
+    // until the node closes its own. Closing with input unread would reset the
+    // connection and could take the goodbye with it.
+    const uint64_t deadline = hooks_.nowMs() + GoodbyeTimeoutMs;
+    for (;;)
+    {
+        fd_set readable;
+        fd_set writable;
+        FD_ZERO(&readable);
+        FD_ZERO(&writable);
+        int highest = -1;
+        for (std::unique_ptr<Session> &session : sessions_)
+        {
+            if (session->fd < 0)
+                continue;
+            if (!session->dead)
+                flush(*session);
+            if (!session->dead && !session->queue.empty())
+            {
+                FD_SET(session->fd, &writable);
+            }
+            else
+            {
+                shutdown(session->fd, SHUT_WR);
+                uint8_t discard[64];
+                int received;
+                do
+                    received = static_cast<int>(recv(session->fd, discard, sizeof(discard), MSG_DONTWAIT));
+                while (received > 0 && hooks_.nowMs() < deadline);
+                if (received == 0 || (received < 0 && !wouldBlock()))
+                {
+                    close(session->fd);
+                    session->fd = -1;
+                    continue;
+                }
+                FD_SET(session->fd, &readable);
+            }
+            highest = std::max(highest, session->fd);
+        }
+        if (highest < 0 || hooks_.nowMs() >= deadline)
+            break;
+        timeval wait = {};
+        wait.tv_usec = 20000;
+        select(highest + 1, &readable, &writable, nullptr, &wait);
+    }
+    stop();
 }
 
 // --- Receiving -------------------------------------------------------------------
@@ -612,7 +715,10 @@ void Server::authenticate(Session &session, uint16_t messageId)
             hooks_.release(buffer);
         LOG_WARNING(TAG, "%s refused: %s", clientIdText(session.clientId).c_str(),
                     others < MaxSessions ? "out of memory" : "session table full");
-        sendError(session, messageId, ErrorCode::REJECTED);
+        if (others < MaxSessions)
+            refuse(session, messageId, LinkReason::UNSPECIFIED, 5);
+        else
+            refuse(session, messageId, LinkReason::SESSIONS_FULL, FullRetryAfterS);
         end(session, "refused", false);
         return;
     }

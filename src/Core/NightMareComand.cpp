@@ -44,6 +44,25 @@
 #include "Storage.h"
 #endif
 
+#if NM_ENABLE_GATEWAY && NM_ENABLE_WIFI
+// True for a "set" that would turn off the Wi-Fi a gateway's uplink runs on.
+static bool disablesUplinkWifi(const std::string &configCommand)
+{
+    std::string words[3];
+    size_t position = 0;
+    for (std::string &word : words)
+    {
+        while (position < configCommand.length() && isspace((unsigned char)configCommand[position]))
+            ++position;
+        while (position < configCommand.length() && !isspace((unsigned char)configCommand[position]))
+            word += configCommand[position++];
+    }
+    return NightMare::Text::equalsIgnoreCase(words[0], "set") &&
+           NightMare::Text::equalsIgnoreCase(words[1], "nightmare:connection:wifi_enabled") &&
+           !NightMare::Text::equalsIgnoreCase(words[2], "true") && words[2] != "1";
+}
+#endif
+
 #if NM_ENABLE_WIFI
 // "AUTO" or a dBm value such as "8.5" -> the driver's quarter-dBm level. Exact
 // only: 9 is rejected rather than rounded to 8.5.
@@ -744,7 +763,17 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
         size_t configStart = configCommandEnd;
         while (configStart < message.length() && isTokenSeparator(message[configStart]))
             ++configStart;
-        result.response = configManager().handle(NightMare::Text::slice(message, configStart));
+        const std::string configCommand = NightMare::Text::slice(message, configStart);
+#if NM_ENABLE_GATEWAY && NM_ENABLE_WIFI
+        // Remotely, that would be the last command the gateway ever received.
+        if (context.msgSource != NM_CMD_SRC_SERIAL && disablesUplinkWifi(configCommand))
+        {
+            result.result = false;
+            result.response = "ERROR: serial only: this would cut the gateway's uplink";
+            return result;
+        }
+#endif
+        result.response = configManager().handle(configCommand);
         result.result = !NightMare::Text::startsWith(result.response, "ERROR:");
         return result;
     }
@@ -1245,6 +1274,13 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
                 lifecycleResult(NightMare::WiFiIP_enable(), "radio_not_ready", NightMare::WiFiIP_state());
             else if (action == "DISABLE")
             {
+#if NM_ENABLE_GATEWAY
+                // A gateway's Wi-Fi carries its uplink: only the cable may
+                // turn it off, since nothing else could turn it back on.
+                if (context.msgSource != NM_CMD_SRC_SERIAL)
+                    lifecycleResult(false, "serial_only", NightMare::WiFiIP_state());
+                else
+#endif
                 if (
 #if NM_ENABLE_MQTT
                     NightMare::Mqtt_enabled()

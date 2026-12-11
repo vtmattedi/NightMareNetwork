@@ -77,6 +77,16 @@ namespace NightMare
         for (size_t i = 0; i < sizeof(sessionKey_); i++)
             bytes[i] = 0;
         hasSessionKey_ = false;
+        volatile uint8_t *goodbye = goodbyeKey_;
+        for (size_t i = 0; i < sizeof(goodbyeKey_); i++)
+            goodbye[i] = 0;
+        hasGoodbyeKey_ = false;
+    }
+
+    void Device::setGoodbyeKey(const uint8_t *key)
+    {
+        memcpy(goodbyeKey_, key, sizeof(goodbyeKey_));
+        hasGoodbyeKey_ = true;
     }
 
     void Device::markSeen(int8_t signal, uint64_t nowMs)

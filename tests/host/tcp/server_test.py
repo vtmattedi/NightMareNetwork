@@ -9,6 +9,7 @@ Needs the `cryptography` package.
 import hashlib
 import hmac
 import os
+import signal
 import socket
 import struct
 import subprocess
@@ -22,6 +23,8 @@ NAMESPACE = b"home"
 
 CONNECT, CHALLENGE, AUTH, CONNACK, DISCONNECT, PING, PONG = 1, 2, 3, 4, 5, 6, 7
 SUBSCRIBE, UNSUBSCRIBE, MESSAGE, LAST_WILL, ACK, ERROR = 8, 9, 10, 11, 12, 13
+BUSY = 15
+DOWNLINK_OFF, SESSIONS_FULL = 1, 4
 AUTH_FAILED, INVALID_SESSION, INVALID_FRAME, REJECTED = 1, 3, 4, 6
 LONGEST = 192 - len("nm/home/")  # a topic must still fit with the prefix
 
@@ -31,9 +34,10 @@ class Closed(Exception):
 
 
 class Refused(Exception):
-    def __init__(self, code):
+    def __init__(self, code, busy=None):
         super().__init__("ERROR %d" % code)
         self.code = code
+        self.busy = busy  # (reason, retry after) of a BUSY that followed
 
 
 def header(kind, message_id, cid, size, version=0x21):
@@ -60,6 +64,16 @@ class Raw:
     def frame(self, timeout=5.0):
         prefix = self.read(2, timeout)
         return prefix, self.read(struct.unpack("<H", prefix)[0], timeout)
+
+    def busy(self, message_id):
+        """The BUSY that may follow ERROR REJECTED in the handshake, or None."""
+        try:
+            _, body = self.frame(2)
+        except Closed:
+            return None
+        echoed, _, kind, cid, _, _, size = struct.unpack("<HBBHBBH", body[:10])
+        assert (kind, cid, size, echoed) == (BUSY, 0, 3, message_id), body
+        return struct.unpack("<BH", body[10:])
 
     def write(self, data):
         try:
@@ -116,8 +130,9 @@ class Node(Raw):
         prefix, body = self.frame()
         if body[3] == ERROR and len(body) == 11:  # unencrypted before CONNACK
             assert struct.unpack("<H", body[:2])[0] == message_id and body[4:6] == bytes(2)
+            busy = self.busy(message_id)
             assert self.closed_within(2)
-            raise Refused(body[10])
+            raise Refused(body[10], busy)
         kind, echoed, cid, data = self.open(prefix, body)
         assert kind == CONNACK and echoed == message_id and cid != 0
         self.cid = cid
@@ -535,7 +550,11 @@ def test_session_limit(port):
     time.sleep(0.2)
     identities = [os.urandom(6) for _ in range(8)]
     nodes = [Node(port, identity) for identity in identities]
-    refused(REJECTED, lambda: Node(port))
+    try:
+        Node(port)
+        raise AssertionError("a ninth session")
+    except Refused as error:
+        assert error.code == REJECTED and error.busy == (SESSIONS_FULL, 30), (error.code, error.busy)
     for node in nodes:
         node.ping()
     # A node reconnecting needs no free slot.
@@ -606,6 +625,45 @@ def test_stalled_reader(port):
     stalled.close()
 
 
+def goodbye_test(port, server):
+    """Run on its own server: it closes the link."""
+    watcher = Node(port)
+    watcher.subscribe("g/#")
+    node = Node(port)
+    node.will("g/a/status", b"offline", retained=True)
+    silent = Node(port)  # no will
+    # A connection still in the handshake.
+    pending = Raw(port)
+    body = header(CONNECT, 7, 0, 20) + bytes(8) + bytes(2) + hashlib.sha256(NAMESPACE).digest()[:4] + bytes(6)
+    pending.write(struct.pack("<H", len(body)) + body)
+    pending.frame()
+    started = time.time()
+    server.send_signal(signal.SIGUSR1)
+
+    # The will reaches the others before any of them is told to go.
+    assert watcher.receive() == ("g/a/status", b"offline", False)
+    goodbye = struct.pack("<BH", DOWNLINK_OFF, 10)
+    for each in (watcher, node, silent):
+        kind, _, data = each.next_frame()
+        assert (kind, data) == (DISCONNECT, goodbye), (kind, data)
+        assert each.closed_within(2)
+        each.close()
+    _, error = pending.frame()
+    assert error[3] == ERROR and error[10] == REJECTED, error
+    assert pending.busy(0) == (DOWNLINK_OFF, 10)
+    assert pending.closed_within(2)
+    pending.close()
+    assert time.time() - started < 3
+
+    # Open again: the will was published as a retained message, once.
+    time.sleep(0.8)
+    late = Node(port)
+    late.subscribe("g/#")
+    assert late.receive() == ("g/a/status", b"offline", True)
+    assert late.silent()
+    late.disconnect()
+
+
 def test_legacy(port):
     a, b = Node(port, namespace=b""), Node(port, namespace=b"")
     b.subscribe("t12")
@@ -660,6 +718,20 @@ def main():
         if code != 0:
             failures += 1
             print("FAIL  server exited with", code)
+    server = start(binary, 17413, "home")
+    try:
+        goodbye_test(17413, server)
+        print("ok    goodbye_test", flush=True)
+    except Exception as error:  # noqa: BLE001
+        failures += 1
+        print("FAIL  goodbye_test", repr(error), flush=True)
+        import traceback
+        traceback.print_exc()
+    finally:
+        code = stop(server)
+    if code != 0:
+        failures += 1
+        print("FAIL  server exited with", code)
     print("server: %d failure(s)" % failures)
     sys.exit(1 if failures else 0)
 
