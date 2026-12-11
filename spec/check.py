@@ -17,6 +17,56 @@ def load(path):
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
+def check_identity(case, spec, types):
+    """Works each identity case out from the data and rules, and compares."""
+    pattern = spec["names"]["software_id_pattern"]
+    what = case["what"]
+    if what == "software_id":
+        valid = re.fullmatch(pattern, case["input"]) is not None
+        return None if valid == case["valid"] else "valid does not match the pattern"
+    if what == "status":
+        document = case["document"]
+        valid = "address" in document and "online" in document
+        if "host" in document:
+            valid = valid and document["host"] != document["address"] and "software" not in document
+        if "software" in document:
+            valid = valid and re.fullmatch(pattern, document["software"]["id"]) is not None
+        return None if valid == case["valid"] else "valid does not match the status rules"
+    if what == "tree":
+        nodes = case["nodes"]
+
+        def parent_of(address):
+            node = nodes[address]
+            return node.get("host") or node.get("via", {}).get("gateway")
+
+        reachable = nodes[case["ask"]]["online"]
+        current, seen, depth = case["ask"], {case["ask"]}, 0
+        while depth < spec["tree"]["max_depth"]:
+            above = parent_of(current)
+            if above is None or above not in nodes or above in seen:
+                break
+            reachable = reachable and nodes[above]["online"]
+            seen.add(above)
+            current, depth = above, depth + 1
+        if parent_of(case["ask"]) != case["parent"]:
+            return "parent does not match"
+        return None if reachable == case["reachable"] else "reachable does not match"
+    if what == "type":
+        have = set(case["resources"])
+        valid = True
+        for name in case["types"]:
+            definition = types["types"].get(name)
+            if definition is None:
+                continue
+            valid = valid and set(definition.get("required", {})) <= have
+            if "any_of" in definition:
+                valid = valid and bool(set(definition["any_of"]) & have)
+        return None if valid == case["valid"] else "valid does not match types.yaml"
+    if what == "behaviour":
+        return None if case.get("when") and case.get("then") else "needs when and then"
+    return f"unknown what: {what}"
+
+
 def main():
     spec = load(ROOT / "nmnw.yaml")
     rules = load(ROOT / "rules.yaml")
@@ -24,6 +74,13 @@ def main():
     covered = set()
     seen = set()
     count = 0
+
+    types = load(ROOT / "types.yaml")
+    for type_name, definition in types["types"].items():
+        for group in ("required", "any_of", "optional"):
+            for resource, shape in definition.get(group, {}).items():
+                if shape["kind"] != "action" and shape["type"] not in spec["enums"]["type"]:
+                    problems.append(f"types.yaml: {type_name}: {resource} has an unknown value type")
 
     version = tuple(map(int, spec["version"].split(".")))
     limits = spec["limits"]
@@ -75,6 +132,11 @@ def main():
                     )
                 if valid != case["valid"]:
                     problems.append(f"{where}: valid does not match the rules in nmnw.yaml")
+
+            if document["kind"] == "identity":
+                problem = check_identity(case, spec, types)
+                if problem:
+                    problems.append(f"{where}: {problem}")
 
             if document["kind"] == "behaviour":
                 given = case.get("given")

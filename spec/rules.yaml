@@ -51,3 +51,27 @@ EVT-2: {level: MUST, text: "Each event received is one occurrence, even with the
 EVT-3: {level: MUST, text: "A consumer ignores an empty event."}
 
 VER-1: {level: MUST, text: "Nodes whose spec versions share a major number can talk to each other."}
+
+# --- since 1.1 ---------------------------------------------------------------
+#
+# node    = anything with its own address
+# hosted  = a node that does not speak NMNW; another node (its host) publishes it
+# carried = a node that speaks NMNW itself but reaches the broker through a gateway
+
+SW-1: {level: MUST, text: "A software id is 1-32 characters of a-z, 0-9 and -, starting with a letter, and is the same for every unit running that program."}
+SW-2: {level: SHOULD, text: "A node's online status says which software it runs: software.id, and software.version."}
+SW-3: {level: MUST, text: "A reader keeps the last software and types it saw when a later status leaves them out."}
+
+HOST-1: {level: MUST, text: "A hosted node's status has host, the address of the node publishing it. A node that speaks for itself has none."}
+HOST-2: {level: MUST, text: "A hosted node's status has no software."}
+HOST-3: {level: MUST, text: "A host publishes everything a node publishes under the hosted node's address, and acts on set and invoke sent to it."}
+HOST-4: {level: MUST, text: "A host that cannot reach a hosted node publishes it offline."}
+HOST-5: {level: MUST, text: "When a hosted node is removed for good, its host clears its retained topics with empty payloads."}
+HOST-6: {level: SHOULD, text: "A hosted node's address is <protocol>-<hardware id> and does not change for the same unit."}
+
+TREE-1: {level: MUST, text: "A node's parent is its host if it has one, else via.gateway if it has one, else it has none. Topics never encode the path."}
+TREE-2: {level: MUST, text: "A reader treats a node as reachable only if it and every ancestor it has a status for are online."}
+TREE-3: {level: MUST, text: "A reader walking up the tree stops after 8 parents and on reaching a node twice."}
+
+TYPE-1: {level: MUST, text: "A node that lists a type provides every required resource of it, and at least one of its any_of resources, as types.yaml defines them."}
+TYPE-2: {level: MUST, text: "A reader ignores a type it does not know."}

@@ -1,0 +1,111 @@
+# NMNW link: TCP
+
+Since spec 1.1. Test bytes: [tcp-vectors.json](tcp-vectors.json), made by [make_tcp_vectors.py](make_tcp_vectors.py). An implementation MUST reproduce them.
+
+A node connects to a gateway over TCP and gets what an ESP-NOW child gets: publish, subscribe, retained replay and a Last Will. Both directions are encrypted. The frame header, frame types, error codes and handshake proof are the ESP-NOW ones.
+
+## Connection
+
+The gateway listens on TCP port **7411**. The node dials it, at an address from its configuration.
+
+The key is the namespace's network key (the one ESP-NOW uses), 16 to 64 bytes.
+
+All integers are little-endian.
+
+## Frames
+
+```text
+handshake:  [ length u16 ][ header 10 ][ data ]
+session:    [ length u16 ][ header 10 ][ encrypted data ][ tag 16 ]
+```
+
+`length` counts every byte after itself.
+
+Header, 10 bytes: `messageId u16, version u8, type u8, cid u16, frameIndex u8, totalFrames u8, dataLength u16`.
+
+- `version` is `0x20 | p`. The high nibble 2 means TCP framing. `p` is the NM protocol: 0 with an empty namespace, 1 otherwise. A receiver closes the connection on any other value.
+- `frameIndex` is 0 and `totalFrames` is 1. TCP frames are never fragmented.
+- `dataLength` is the length of the data before encryption (encryption does not change it) and is at most **8192**.
+
+A receiver MUST check `length` before reading or allocating: `length` = 10 + `dataLength` in the handshake, 10 + `dataLength` + 16 in the session. Before authentication it MUST NOT accept `length` above 64.
+
+## Handshake (not encrypted, no secrets in it)
+
+| Step | Type | From | cid | Data |
+| --- | --- | --- | --- | --- |
+| 1 | CONNECT (1) | node | 0 | with a namespace: `clientNonce u64, capabilities u16, nsTag 4B, clientId 6B`; without: `clientNonce u64, capabilities u16, clientId 6B` |
+| 2 | CHALLENGE (2) | gateway | 0 | `gatewayNonce u64, gatewayId 6B`. `messageId` echoes CONNECT |
+| 3 | AUTH (3) | node | 0 | `proof 16B` |
+| 4 | CONNACK (4) | gateway | new, not 0 | `capabilities u16, heartbeatMs u32`. **Encrypted.** `messageId` echoes AUTH |
+
+- `clientId` is the node's MAC, or 6 random bytes it keeps across restarts.
+- `gatewayId` is the gateway's base MAC.
+- `nsTag` is the first 4 bytes of SHA-256(namespace).
+- Nonces come from a cryptographic random generator and are new for every connection.
+- `capabilities` is 0.
+
+Let `context` = `[len(namespace) u8, namespace]` (nothing at all with an empty namespace) followed by `clientId, gatewayId, clientNonce, gatewayNonce`.
+
+```text
+proof     = HMAC-SHA256(key, "NM-AUTH"     | context)  first 16 bytes
+keyUp     = HMAC-SHA256(key, "NM-TCP-UP"   | context)  all 32 bytes, node to gateway
+keyDown   = HMAC-SHA256(key, "NM-TCP-DOWN" | context)  all 32 bytes, gateway to node
+```
+
+The gateway compares the proof in constant time. On a wrong proof it sends ERROR `AUTH_FAILED` and closes. It also closes a connection that has not authenticated within 5 s.
+
+The node MUST decrypt CONNACK successfully before sending anything else. That proves the gateway holds the key.
+
+## Encryption
+
+Every frame from CONNACK on, in both directions, is **AES-256-GCM**:
+
+| Input | Value |
+| --- | --- |
+| key | `keyUp` or `keyDown`, by direction |
+| nonce (12 bytes) | `seq u64` followed by 4 zero bytes |
+| additional data | the 2 `length` bytes followed by the 10 header bytes |
+| plaintext | the data |
+| tag | 16 bytes, appended |
+
+`seq` starts at 0 in each direction and goes up by 1 for each frame. It is not sent: TCP keeps order. CONNACK is `seq` 0 of the gateway's direction.
+
+A frame that fails to decrypt closes the connection with no reply. A sender closes the connection before `seq` reaches 2^32.
+
+What this gives: nobody without the network key can read, forge, alter, reorder or replay traffic. What it does not give: forward secrecy. Someone who records traffic and later learns the network key can decrypt it.
+
+## In a session
+
+| Type | From | Data |
+| --- | --- | --- |
+| DISCONNECT (5) | node | empty |
+| PING (6) / PONG (7) | node / gateway | empty. PONG echoes `messageId` |
+| SUBSCRIBE (8) / UNSUBSCRIBE (9) | node | the topic filter, as bytes |
+| MESSAGE (10) | both | `flags u8` (bit 0 = retained), `topicLength u8`, topic, payload |
+| LAST_WILL (11) | node | same layout as MESSAGE; `topicLength` 0 clears the will |
+| ACK (12) | gateway | empty. Answers SUBSCRIBE, UNSUBSCRIBE and LAST_WILL, echoing `messageId` |
+| ERROR (13) | gateway | `code u8` |
+
+Error codes: 1 `AUTH_FAILED`, 2 `UNSUPPORTED_VERSION`, 3 `INVALID_SESSION`, 4 `INVALID_FRAME`, 5 `NOT_CONNECTED`, 6 `REJECTED` (a well-formed request refused, such as a full subscription table).
+
+- Topics are relative to the namespace (no `nm/<namespace>/` prefix) and at most **192** bytes. This differs from ESP-NOW, which packs the topic length into 6 bits.
+- A published topic has no wildcards. A subscribe filter may use MQTT's `+` and `#`.
+- Every session frame carries the `cid` from CONNACK.
+
+## Gateway behaviour
+
+- A session silent for 3 heartbeats (`heartbeatMs`, default 15000) is dropped.
+- A session that ends **without** DISCONNECT publishes its Last Will. DISCONNECT discards it.
+- A new session with the same `clientId` replaces the old one **without** publishing the old will. The old one is only replaced once the new one has authenticated.
+- On SUBSCRIBE the gateway sends the matching retained messages it holds.
+- A message is never sent back to the session that published it.
+- A TCP session is an ingress like an ESP-NOW session: what it publishes reaches matching subscribers on every ingress and goes to the uplink.
+
+## Limits
+
+| | TCP | ESP-NOW, for comparison |
+| --- | --- | --- |
+| Sessions | 8 | 16 |
+| Subscriptions per session | 128 | 32 |
+| Topic | 192 bytes | 63 bytes |
+| Data per message | 8192 bytes | fragmented, 240 per frame |

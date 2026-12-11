@@ -1,0 +1,127 @@
+# Identity, hosted nodes, the tree and types. See rules SW-, HOST-, TREE-, TYPE-.
+# what: software_id -> is `input` a valid software id?
+# what: status      -> is this status document correct?
+# what: tree        -> given every known status, what are `ask`'s parent and reachability?
+# what: type        -> does a node with these resources satisfy `types`?
+# what: behaviour   -> what a node or reader does (run by an implementation's own tests)
+kind: identity
+cases:
+  - {id: sw-plain,        rule: SW-1, since: "1.1", what: software_id, input: "sherlock", valid: true}
+  - {id: sw-dash-digits,  rule: SW-1, since: "1.1", what: software_id, input: "xiaomi-vacuum-2", valid: true}
+  - {id: sw-empty,        rule: SW-1, since: "1.1", what: software_id, input: "", valid: false}
+  - {id: sw-upper,        rule: SW-1, since: "1.1", what: software_id, input: "Sherlock", valid: false}
+  - {id: sw-leading,      rule: SW-1, since: "1.1", what: software_id, input: "2sherlock", valid: false}
+  - {id: sw-underscore,   rule: SW-1, since: "1.1", what: software_id, input: "my_app", valid: false}
+  - {id: sw-33,           rule: SW-1, since: "1.1", what: software_id, input: "abcdefghijklmnopqrstuvwxyzabcdefg", valid: false}
+
+  - id: sw-online-status
+    rule: SW-2
+    since: "1.1"
+    what: status
+    document: {address: ESP-NM-48E7299FEB48, online: true, software: {id: sherlock, version: "1.0.5"}}
+    valid: true
+  - id: sw-reader-keeps
+    rule: SW-3
+    since: "1.1"
+    what: behaviour
+    when: "a status with software and types, then an offline status without them"
+    then: "the reader still shows the same software and types"
+
+  - id: host-hosted-bulb
+    rule: HOST-1
+    since: "1.1"
+    what: status
+    document: {address: zb-00158d0001a2b3c4, online: true, host: ESP-NM-AABBCCDDEEFF, types: [light]}
+    valid: true
+  - id: host-own-address
+    rule: HOST-1
+    since: "1.1"
+    what: status
+    document: {address: ESP-NM-AABBCCDDEEFF, online: true, host: ESP-NM-AABBCCDDEEFF}
+    valid: false
+  - id: host-with-software
+    rule: HOST-2
+    since: "1.1"
+    what: status
+    document: {address: zb-00158d0001a2b3c4, online: true, host: ESP-NM-AABBCCDDEEFF, software: {id: sherlock}}
+    valid: false
+  - {id: host-publishes,  rule: HOST-3, since: "1.1", what: behaviour, when: "a set arrives for a hosted node", then: "the host applies it to the real thing and publishes the new state under the hosted node's address"}
+  - {id: host-unreachable, rule: HOST-4, since: "1.1", what: behaviour, when: "the host loses contact with a hosted node", then: "it publishes that node's status with online false"}
+  - {id: host-removed,    rule: HOST-5, since: "1.1", what: behaviour, when: "a hosted node is removed for good", then: "the host publishes an empty retained payload on its status, manifest and state topics"}
+  - {id: host-address,    rule: HOST-6, since: "1.1", what: behaviour, when: "a host creates a node for a Zigbee device with id 00158d0001a2b3c4", then: "its address is zb-00158d0001a2b3c4, and stays so after re-pairing"}
+
+  - id: tree-host-parent
+    rule: TREE-1
+    since: "1.1"
+    what: tree
+    nodes:
+      holmes: {online: true}
+      thread: {online: true, via: {gateway: holmes}}
+      bulb:   {online: true, host: thread, via: {gateway: thread}}
+    ask: bulb
+    parent: thread
+    reachable: true
+  - id: tree-gateway-parent
+    rule: TREE-1
+    since: "1.1"
+    what: tree
+    nodes:
+      holmes:   {online: true}
+      sherlock: {online: true, via: {gateway: holmes}}
+    ask: sherlock
+    parent: holmes
+    reachable: true
+  - id: tree-no-parent
+    rule: TREE-1
+    since: "1.1"
+    what: tree
+    nodes: {vacuum: {online: true}}
+    ask: vacuum
+    parent: null
+    reachable: true
+  - id: tree-grandparent-offline
+    rule: TREE-2
+    since: "1.1"
+    what: tree
+    nodes:
+      holmes: {online: false}
+      thread: {online: true, via: {gateway: holmes}}
+      bulb:   {online: true, host: thread}
+    ask: bulb
+    parent: thread
+    reachable: false
+  - id: tree-self-offline
+    rule: TREE-2
+    since: "1.1"
+    what: tree
+    nodes:
+      holmes:   {online: true}
+      sherlock: {online: false, via: {gateway: holmes}}
+    ask: sherlock
+    parent: holmes
+    reachable: false
+  - id: tree-unknown-parent
+    rule: TREE-2
+    since: "1.1"
+    what: tree
+    nodes: {sherlock: {online: true, via: {gateway: never-seen}}}
+    ask: sherlock
+    parent: never-seen
+    reachable: true
+  - id: tree-loop
+    rule: TREE-3
+    since: "1.1"
+    what: tree
+    nodes:
+      a: {online: true, via: {gateway: b}}
+      b: {online: true, via: {gateway: a}}
+    ask: a
+    parent: b
+    reachable: true
+
+  - {id: type-light-ok,       rule: TYPE-1, since: "1.1", what: type, types: [light], resources: ["light:power", "light:brightness"], valid: true}
+  - {id: type-light-missing,  rule: TYPE-1, since: "1.1", what: type, types: [light], resources: ["light:brightness"], valid: false}
+  - {id: type-sensor-one,     rule: TYPE-1, since: "1.1", what: type, types: [sensor], resources: ["sensor:humidity"], valid: true}
+  - {id: type-sensor-none,    rule: TYPE-1, since: "1.1", what: type, types: [sensor], resources: ["battery:level"], valid: false}
+  - {id: type-two,            rule: TYPE-1, since: "1.1", what: type, types: [switch, sensor], resources: ["switch:power", "sensor:temperature"], valid: true}
+  - {id: type-unknown-ignored, rule: TYPE-2, since: "1.1", what: type, types: [teleporter, switch], resources: ["switch:power"], valid: true}

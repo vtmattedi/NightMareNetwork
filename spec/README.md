@@ -1,11 +1,15 @@
-# NightMare Network specification 1.0
+# NightMare Network specification 1.1
 
-What a node has to do to be part of the network, in a form any language can implement. Version 1.0 describes what the C++ library does today.
+What a node has to do to be part of the network, in a form any language can implement. Version 1.0 described what the C++ library did; 1.1 adds identity, hosted nodes, types and the TCP link. Everything in 1.1 is additive: a 1.0 node needs no change.
+
+It has three layers: **Types** (what a thing is), **Core** (what a node publishes and how it behaves) and **Links** (how messages travel).
 
 | File | Contains |
 | --- | --- |
 | [nmnw.yaml](nmnw.yaml) | Data: topics, limits, enums, value types, document layouts |
 | [rules.yaml](rules.yaml) | Behaviour, as numbered rules |
+| [types.yaml](types.yaml) | Types: what a light, a vacuum or an air conditioner must offer |
+| [links/tcp.md](links/tcp.md) | The encrypted TCP link, with test vectors |
 | [cases/](cases/) | Examples every implementation must pass |
 | [check.py](check.py) | Checks the spec is consistent with itself (`python spec/check.py`) |
 
@@ -19,7 +23,7 @@ No generator or case runner exists yet.
 
 ## Scope
 
-1.0 covers presence (status), the resource manifest, values (state, set), actions (invoke) and events.
+The spec covers presence (status), identity, the resource manifest, values (state, set), actions (invoke), events, types and the TCP link.
 
 Not covered yet: the console and commands, configs, jobs, device info, telemetry, the hardware document, the consume manifest, gateway documents, OTA and the [ESP-NOW link](../docs/modules/espnow-protocol.md). For these the [docs](../docs/) and the C++ remain the reference.
 

@@ -1,7 +1,7 @@
 # NightMare Network specification: the data.
 # Behaviour is in rules.yaml, and cases/ shows what each rule means in practice.
 
-version: "1.0"
+version: "1.1"
 
 transport:
   protocol: mqtt
@@ -34,6 +34,13 @@ names:
   forbid_control_below: 32
   reserved_device_addresses: [all]
   namespace_pattern: "^[a-z][a-z0-9-]{0,15}$"
+  software_id_pattern: "^[a-z][a-z0-9-]{0,31}$"   # since 1.1
+
+# How a node can reach a gateway or broker. Each link has its own contract.
+links:
+  mqtt:   "MQTT, the topics above"
+  espnow: "../docs/modules/espnow-protocol.md"
+  tcp:    "links/tcp.md"          # since 1.1
 
 # Numbers go on the wire. Only ever append.
 enums:
@@ -61,8 +68,12 @@ documents:
       name: string          # label shown to people
       hardware: string
       timezone: string
-      via: object           # {transport, profile?, gateway?}
+      via: object           # {transport, profile?, gateway?}; gateway is the next hop to the broker
       kind: string          # "service" or "gateway"; absent for a plain device
+      software: object      # since 1.1: {id, version?}; the program this node runs; online status only
+      host: string          # since 1.1: address of the node publishing this one; only on hosted nodes
+      types: array          # since 1.1: names from types.yaml
+    via_transports: [MQTT, ESP_NOW, TCP, ZIGBEE, BLE]
 
   manifest:
     format: msgpack
@@ -79,3 +90,6 @@ documents:
 
 timing:
   stale_after_periods: 2    # a value is stale after this many advertise periods of silence
+
+tree:
+  max_depth: 8              # since 1.1: a reader stops walking up after this many parents

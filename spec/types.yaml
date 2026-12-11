@@ -1,0 +1,70 @@
+# NMNW Types, since spec 1.1.
+#
+# A type promises a set of resource names, so a screen or a consumer can use a
+# node without knowing who made it. A node lists its types in `types` in its
+# status. It MUST provide every `required` resource, and at least one of
+# `any_of` where a type has it. Everything under `optional` may be absent.
+# New types are added here before anyone depends on them.
+#
+# value:  {kind: value, type, access}    access: read | read_write
+# action: {kind: action}
+# event:  {kind: event, type}
+
+common:   # optional on every type
+  "battery:level": {kind: value, type: integer, access: read, unit: percent}
+
+types:
+  light:
+    required:
+      "light:power":      {kind: value, type: boolean, access: read_write}
+    optional:
+      "light:brightness": {kind: value, type: integer, access: read_write, range: [0, 255]}
+      "light:color":      {kind: value, type: colour,  access: read_write}
+
+  switch:
+    required:
+      "switch:power":     {kind: value, type: boolean, access: read_write}
+
+  sensor:
+    any_of:
+      "sensor:temperature": {kind: value, type: float,   access: read, unit: celsius}
+      "sensor:humidity":    {kind: value, type: float,   access: read, unit: percent}
+      "sensor:open":        {kind: value, type: boolean, access: read}
+
+  button:
+    required:
+      "button:pressed":   {kind: event, type: string, values: [single, double, long]}
+
+  vacuum:
+    required:
+      "vacuum:state":     {kind: value,  type: string, access: read}
+      "vacuum:go_vacuum": {kind: action}
+      "vacuum:go_home":   {kind: action}
+    optional:
+      "vacuum:battery":   {kind: value,  type: integer, access: read, unit: percent}
+      "vacuum:stop":      {kind: action}
+      "vacuum:scenes":    {kind: value,  type: string, access: read, note: "JSON array of routine names"}
+
+  ac:
+    required:
+      "ac:power":              {kind: value, type: boolean, access: read_write}
+    optional:
+      "ac:target_temperature": {kind: value, type: integer, access: read_write, unit: celsius}
+      "ac:temperature":        {kind: value, type: float,   access: read, unit: celsius, note: "room temperature"}
+      "ac:mode":               {kind: value, type: string,  access: read_write, values: [cool, heat, dry, fan, auto]}
+      "ac:fan":                {kind: value, type: string,  access: read_write, values: [low, medium, high, auto]}
+
+  projector:
+    required:
+      "projector:power":       {kind: value, type: boolean, access: read_write}
+    optional:
+      "projector:volume_up":   {kind: action}
+      "projector:volume_down": {kind: action}
+      "projector:mute":        {kind: action}
+      "projector:up":          {kind: action}
+      "projector:down":        {kind: action}
+      "projector:left":        {kind: action}
+      "projector:right":       {kind: action}
+      "projector:ok":          {kind: action}
+      "projector:back":        {kind: action}
+      "projector:home":        {kind: action}

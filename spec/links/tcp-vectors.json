@@ -1,0 +1,155 @@
+{
+  "key_ascii": "example-network-key-32-bytes-ok!",
+  "namespace": "home",
+  "client_id": "48e7299feb48",
+  "gateway_id": "14c19f2d8480",
+  "client_nonce": "0102030405060708",
+  "gateway_nonce": "1112131415161718",
+  "cid": 7,
+  "ns_tag": "4ea14058",
+  "proof": "645e08b6bb22ccaa66b969a7abaf58eb",
+  "key_up": "2c5d6420ce2ec795a261108ed7914f3999bc12d94d7721c8f5b2549a09b02806",
+  "key_down": "d1eafbc73bae941f51f9b3cbf33825feb5a67973ea85b252353149f051bfcb89",
+  "steps": [
+    {
+      "name": "CONNECT",
+      "direction": "to_gateway",
+      "encrypted": false,
+      "type": 1,
+      "message_id": 1,
+      "cid": 0,
+      "data": "080706050403020100004ea1405848e7299feb48",
+      "wire": "1e0001002101000000011400080706050403020100004ea1405848e7299feb48"
+    },
+    {
+      "name": "CHALLENGE",
+      "direction": "to_node",
+      "encrypted": false,
+      "type": 2,
+      "message_id": 1,
+      "cid": 0,
+      "data": "181716151413121114c19f2d8480",
+      "wire": "180001002102000000010e00181716151413121114c19f2d8480"
+    },
+    {
+      "name": "AUTH",
+      "direction": "to_gateway",
+      "encrypted": false,
+      "type": 3,
+      "message_id": 2,
+      "cid": 0,
+      "data": "645e08b6bb22ccaa66b969a7abaf58eb",
+      "wire": "1a0002002103000000011000645e08b6bb22ccaa66b969a7abaf58eb"
+    },
+    {
+      "name": "CONNACK",
+      "direction": "to_node",
+      "encrypted": true,
+      "seq": 0,
+      "type": 4,
+      "message_id": 2,
+      "cid": 7,
+      "data": "0000983a0000",
+      "wire": "2000020021040700000106009f8cbde23f4ab874a6b37c913cbb850425a44ec81368"
+    },
+    {
+      "name": "LAST_WILL",
+      "direction": "to_gateway",
+      "encrypted": true,
+      "seq": 0,
+      "type": 11,
+      "message_id": 3,
+      "cid": 7,
+      "data": "011a4553502d4e4d2d3438453732393946454234382f7374617475737b2261646472657373223a224553502d4e4d2d343845373239394645423438222c226f6e6c696e65223a66616c73657d",
+      "wire": "66000300210b070000014c00ae7935fef1d93e7735acffe904fc9bbd2538c2304dbd85433b2b0ef69283827d025b293024d6eb7fbd05f065d7e92ccadd138de8a81bb9aafa9f4e30ccf53a12be710f88ca8469edd5214616115a729be06467d9d990a1831edf49fc"
+    },
+    {
+      "name": "ACK",
+      "direction": "to_node",
+      "encrypted": true,
+      "seq": 1,
+      "type": 12,
+      "message_id": 3,
+      "cid": 7,
+      "data": "",
+      "wire": "1a000300210c070000010000f5e9dbcd06630599aa9649d4a7ad9f21"
+    },
+    {
+      "name": "SUBSCRIBE",
+      "direction": "to_gateway",
+      "encrypted": true,
+      "seq": 1,
+      "type": 8,
+      "message_id": 4,
+      "cid": 7,
+      "data": "4553502d4e4d2d3438453732393946454234382f7265736f757263652f2b2f736574",
+      "wire": "3c0004002108070000012200fd748c8eb286579e8a3602401556545223412cc04837f0cdc034bb38a9a55fd0f1f62f7f5efc213138dc319b5cd2412402fc"
+    },
+    {
+      "name": "ACK_SUBSCRIBE",
+      "direction": "to_node",
+      "encrypted": true,
+      "seq": 2,
+      "type": 12,
+      "message_id": 4,
+      "cid": 7,
+      "data": "",
+      "wire": "1a000400210c0700000100009ee754a672ce9a7d6ea8c76b266b69d9"
+    },
+    {
+      "name": "MESSAGE_UP",
+      "direction": "to_gateway",
+      "encrypted": true,
+      "seq": 2,
+      "type": 10,
+      "message_id": 5,
+      "cid": 7,
+      "data": "012c4553502d4e4d2d3438453732393946454234382f7265736f757263652f6c65643a706f7765722f737461746574727565",
+      "wire": "4c000500210a0700000132001e98a4599411262c613147347e4a7f03807ccf5ff091edeaf8e4432fd52a98c2275d665bf06fe2fe9d8d32140abbbdea52d5218083f79850a3d610b88a7875d80028"
+    },
+    {
+      "name": "MESSAGE_DOWN",
+      "direction": "to_node",
+      "encrypted": true,
+      "seq": 3,
+      "type": 10,
+      "message_id": 6,
+      "cid": 7,
+      "data": "002a4553502d4e4d2d3438453732393946454234382f7265736f757263652f6c65643a706f7765722f73657466616c7365",
+      "wire": "4b000600210a070000013100ad28da63da5f8b95d14060d90074a8a1f77399e93721450ce57cdc1e5bbc40d68a9b88b97be0790601e6931f1f935a9f7d29938fbe1555e450526cce52b88ebb8d"
+    },
+    {
+      "name": "PING",
+      "direction": "to_gateway",
+      "encrypted": true,
+      "seq": 3,
+      "type": 6,
+      "message_id": 7,
+      "cid": 7,
+      "data": "",
+      "wire": "1a0007002106070000010000ec79c57944c61e5cec9c77e46d193cf5"
+    },
+    {
+      "name": "PONG",
+      "direction": "to_node",
+      "encrypted": true,
+      "seq": 4,
+      "type": 7,
+      "message_id": 7,
+      "cid": 7,
+      "data": "",
+      "wire": "1a00070021070700000100000dbe5c71c3c7df23aab5c053b393026d"
+    },
+    {
+      "name": "DISCONNECT",
+      "direction": "to_gateway",
+      "encrypted": true,
+      "seq": 4,
+      "type": 5,
+      "message_id": 8,
+      "cid": 7,
+      "data": "",
+      "wire": "1a0008002105070000010000333eedd92918d54cb6f2255cff91b74b"
+    }
+  ]
+}
