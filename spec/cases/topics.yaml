@@ -1,0 +1,21 @@
+# Build the full topic from the parts.
+kind: topic
+cases:
+  - {id: topic-status,      rule: TOP-1, root: nm, namespace: home, name: status,   device: Adler, topic: "nm/home/Adler/status"}
+  - {id: topic-manifest,    rule: TOP-1, root: nm, namespace: home, name: manifest, device: Adler, topic: "nm/home/Adler/manifest/msgpack"}
+  - {id: topic-state,       rule: TOP-1, root: nm, namespace: home, name: state,    device: Adler, resource: temp, topic: "nm/home/Adler/resource/temp/state"}
+  - {id: topic-set,         rule: TOP-1, root: nm, namespace: home, name: set,      device: Adler, resource: level, topic: "nm/home/Adler/resource/level/set"}
+  - {id: topic-invoke,      rule: TOP-1, root: nm, namespace: home, name: invoke,   device: Adler, resource: "ir:send", topic: "nm/home/Adler/resource/ir:send/invoke"}
+  - {id: topic-event,       rule: TOP-1, root: nm, namespace: home, name: event,    device: Adler, resource: pressed, topic: "nm/home/Adler/resource/pressed/event"}
+  - {id: topic-no-namespace, rule: TOP-1, root: nm, namespace: "",  name: status,   device: Adler, topic: "Adler/status"}
+  - {id: topic-other-root,  rule: TOP-1, root: lab, namespace: home, name: status,  device: Adler, topic: "lab/home/Adler/status"}
+  - id: topic-longest
+    about: the longest names under the default root still fit
+    rule: TOP-2
+    root: nm
+    namespace: home
+    name: state
+    device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    resource: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    topic: "nm/home/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/resource/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/state"
+    valid: true

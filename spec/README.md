@@ -1,0 +1,43 @@
+# NightMare Network specification 1.0
+
+What a node has to do to be part of the network, in a form any language can implement. Version 1.0 describes what the C++ library does today.
+
+| File | Contains |
+| --- | --- |
+| [nmnw.yaml](nmnw.yaml) | Data: topics, limits, enums, value types, document layouts |
+| [rules.yaml](rules.yaml) | Behaviour, as numbered rules |
+| [cases/](cases/) | Examples every implementation must pass |
+| [check.py](check.py) | Checks the spec is consistent with itself (`python spec/check.py`) |
+
+## Implementing it
+
+1. Generate the data from `nmnw.yaml`. Do not copy constants by hand.
+2. Write the behaviour in your language, following `rules.yaml`.
+3. Run every file in `cases/` against your code. An implementation conforms to 1.0 when all cases pass.
+
+No generator or case runner exists yet.
+
+## Scope
+
+1.0 covers presence (status), the resource manifest, values (state, set), actions (invoke) and events.
+
+Not covered yet: the console and commands, configs, jobs, device info, telemetry, the hardware document, the consume manifest, gateway documents, OTA and the [ESP-NOW link](../docs/modules/espnow-protocol.md). For these the [docs](../docs/) and the C++ remain the reference.
+
+## Arguments
+
+Each argument of an action is declared as required or optional. That declaration tells callers what to send. Whether to refuse a call that does not match it is the owner's decision (ARG-2). In the C++ library, `NM_ENABLE_ACTION_PAYLOAD_ASSERTION` turns the refusal on.
+
+## Versions
+
+The version is `MAJOR.MINOR`.
+
+- **Minor** adds something older nodes can ignore: a field, a topic, a trailing manifest element, a rule. Nodes with the same major version always work together.
+- **Major** breaks that, and needs every node updated together.
+
+A new case records the version that introduced it (`since: "1.1"`; absent means 1.0), so an implementation of 1.0 runs only the 1.0 cases.
+
+Document version numbers on the wire, such as manifest encoding 3, are separate and stay as they are.
+
+## Changing it
+
+A change to behaviour on the wire changes the spec, its cases, the code and the docs together. Add the case first. Rule IDs are never renumbered or reused.

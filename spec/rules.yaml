@@ -1,0 +1,53 @@
+# What a node does. Levels: MUST, SHOULD, MAY (RFC 2119).
+# Every MUST and SHOULD rule has at least one case in cases/. check.py enforces it.
+# IDs are permanent: never renumber or reuse one.
+#
+# owner    = the node that declares a resource
+# consumer = a node that reads or controls someone else's resource
+
+NAME-1: {level: MUST, text: "A device address is 1-64 bytes, has none of / + # or control characters, and is not 'all'."}
+NAME-2: {level: MUST, text: "A resource or argument name is 1-64 bytes and has none of / + # or control characters."}
+NAME-3: {level: MUST, text: "A namespace is empty, or 1-16 characters of a-z, 0-9 and -, starting with a letter."}
+
+TOP-1: {level: MUST, text: "A topic is <root>/<namespace>/<path>. With an empty namespace it is just <path>."}
+TOP-2: {level: MUST, text: "A full topic is at most 192 bytes."}
+
+PRES-1: {level: MUST, text: "A node registers a retained Last Will on its status topic with online false."}
+PRES-2: {level: MUST, text: "On every connect a node publishes its status with online true, then its manifest and the state of each value."}
+PRES-3: {level: MUST, text: "Before disconnecting on purpose a node publishes its status with online false."}
+PRES-4: {level: MUST, text: "A connected node that receives its own status as offline or empty publishes it online again."}
+
+MAN-1: {level: MUST, text: "An owner publishes its manifest retained, as MessagePack, at most 16384 bytes and 100 resources."}
+MAN-2: {level: MUST, text: "A reader rejects a manifest whose encoding version it does not know."}
+MAN-3: {level: MUST, text: "A reader ignores extra elements at the end of any array."}
+MAN-4: {level: MUST, text: "A reader does not reject a manifest because of an unknown enum number."}
+MAN-5: {level: MUST, text: "A manifest only describes. It never makes a value fresh and never blocks state, set, invoke or event."}
+
+VAL-1: {level: MUST, text: "Values are bare text with no JSON wrapper, written as nmnw.yaml value_types says."}
+VAL-2: {level: MUST, text: "A reader accepts every form listed as accepted for a type and rejects every form listed as rejected."}
+
+STATE-1: {level: MUST, text: "Only the owner publishes a value's state, and it publishes it retained."}
+STATE-2: {level: MUST, text: "An empty state means the value is unavailable. A consumer keeps the last value it had."}
+STATE-3: {level: MUST, text: "A consumer ignores a state that is over the payload limit or does not decode."}
+STATE-4: {level: MUST, text: "advertise_ms above 0 republishes the state at that period; 0 publishes only on change; below 0 publishes nothing and withdraws the value."}
+STATE-5: {level: SHOULD, text: "A consumer marks a value stale after 2 x advertise_ms without an update. With advertise_ms 0 it does not go stale by age."}
+
+SET-1: {level: MUST, text: "An owner ignores a retained set."}
+SET-2: {level: MUST, text: "An owner ignores a set to a read-only value."}
+SET-3: {level: MUST, text: "An owner ignores a set that is over the payload limit or does not decode, and publishes nothing."}
+SET-4: {level: MUST, text: "After accepting a set an owner publishes the new state."}
+
+INV-1: {level: MUST, text: "An owner does not run a retained invoke."}
+INV-2: {level: MUST, text: "An owner does not run an invoke over the payload limit."}
+INV-3: {level: MUST, text: "An empty payload is a valid call with no arguments. A call with arguments is a JSON object."}
+INV-4: {level: MUST, text: "An invoke has no reply: the owner publishes no result."}
+
+ARG-1: {level: MUST, text: "The manifest lists each argument of an action with its name, its type and whether it is required."}
+ARG-2: {level: MAY, text: "What an owner does with a call that does not match its declaration (missing argument, wrong type, bad JSON) is its own choice: it can refuse it or carry on."}
+ARG-3: {level: SHOULD, text: "An owner ignores fields it did not declare."}
+
+EVT-1: {level: MUST, text: "An event is published not retained, and a consumer ignores a retained one."}
+EVT-2: {level: MUST, text: "Each event received is one occurrence, even with the same payload as the last."}
+EVT-3: {level: MUST, text: "A consumer ignores an empty event."}
+
+VER-1: {level: MUST, text: "Nodes whose spec versions share a major number can talk to each other."}

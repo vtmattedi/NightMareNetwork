@@ -1,0 +1,46 @@
+# `packed` is the array before MessagePack encoding: encode it, then decode it
+# with the implementation under test.
+#   accept: true  -> decodes, and `resources` lists at least these fields
+#   accept: false -> rejected as a whole
+kind: manifest
+cases:
+  - id: manifest-value
+    rule: MAN-1
+    packed: [3, 6, [[0, temp, 0, 3, null, 60000, null]]]
+    accept: true
+    resources: [{name: temp, kind: value, access: read, type: float, advertise_ms: 60000}]
+
+  - id: manifest-action-arguments
+    rule: ARG-1
+    packed: [3, 6, [[1, beep, [[seconds, 2, true], [loud, 1, false]]]]]
+    accept: true
+    resources:
+      - name: beep
+        kind: action
+        arguments:
+          - {name: seconds, type: integer, required: true}
+          - {name: loud, type: boolean, required: false}
+
+  - id: manifest-event
+    rule: MAN-1
+    packed: [3, 6, [[2, pressed, 0]]]
+    accept: true
+    resources: [{name: pressed, kind: event, type: string}]
+
+  - id: manifest-unknown-encoding
+    rule: MAN-2
+    packed: [4, 6, []]
+    accept: false
+
+  - id: manifest-newer-document
+    rule: MAN-3
+    about: a later minor version added an element to the entry and to the root
+    packed: [3, 7, [[0, temp, 0, 3, null, 60000, null, "new thing"]], "another"]
+    accept: true
+    resources: [{name: temp, kind: value, type: float}]
+
+  - id: manifest-unknown-type-number
+    rule: MAN-4
+    packed: [3, 6, [[0, odd, 0, 99, null, 0, null]]]
+    accept: true
+    resources: [{name: odd, kind: value}]
