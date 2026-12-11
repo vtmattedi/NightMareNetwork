@@ -613,6 +613,18 @@ namespace NightMare::EspNowClient
             portEXIT_CRITICAL(&lock);
         }
 
+        // A gateway first met through its CHALLENGE has no id yet, and routing
+        // needs one to prefer this link over MQTT: take it from its beacons.
+        void learnGatewayId(const Frame &beacon)
+        {
+            char id[sizeof(selectedGatewayId)] = {};
+            if (!beaconGatewayId(beacon, id, sizeof(id)) || id[0] == '\0')
+                return;
+            portENTER_CRITICAL(&lock);
+            memcpy(selectedGatewayId, id, sizeof(selectedGatewayId));
+            portEXIT_CRITICAL(&lock);
+        }
+
         bool updateGatewayGeneration(const Frame &beacon, uint64_t &previous, uint64_t &next)
         {
             if (!beaconGeneration(beacon, next))
@@ -1033,6 +1045,7 @@ namespace NightMare::EspNowClient
             case FrameType::BEACON:
                 if (fromGateway)
                 {
+                    learnGatewayId(rx.frame);
                     uint64_t previous = 0;
                     uint64_t next = 0;
                     if (!updateGatewayGeneration(rx.frame, previous, next))
