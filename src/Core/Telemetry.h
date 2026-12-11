@@ -7,13 +7,11 @@
 #include <ArduinoJson.h>
 #include <Core/Config.h>
 #include <Core/DocumentPayload.h>
-#include <NightMare/HardwareProfile.h>
 
 constexpr int HeartbeatMinPeriodSeconds = 15;
 constexpr int HeartbeatMaxPeriodSeconds = 24 * 60 * 60;
 
-// The sections that can be asked for. Hardware configuration has its own retained
-// document and HW command, so it is deliberately not an INFO section.
+// The sections that can be asked for.
 enum class InfoType : uint8_t
 {
     INVALID,
@@ -38,16 +36,14 @@ struct TelemetryResult
     std::string data;
 };
 
-// Device-wide information, split by how often it changes. Four retained documents
+// Device-wide information, split by how often it changes. Three retained documents
 // and one transient heartbeat stream:
 //   <device>/info               identity, hardware, build, boot: fixed per boot
-//   <device>/hardware/msgpack   canonical retained hardware configuration
-//   <device>/hardware/json      optional readable sibling
 //   <device>/telemetry/system   runtime health, every NM_TELEMETRY_INTERVAL_MS
 //   <device>/telemetry/network  network bookkeeping, every NM_NETWORK_TELEMETRY_INTERVAL_MS
 //   <device>/telemetry/heartbeat non-retained, controlled by heartbeat Configs
-// Static INFO and hardware documents are requested on every new connection
-// and published cooperatively. Sensors, actuators and application state belong
+// The static INFO document is requested on every new connection and published
+// cooperatively. Sensors, actuators and application state belong
 // to NetResources, which carry their own freshness; nothing here duplicates them.
 class TelemetryService
 {
@@ -66,20 +62,7 @@ public:
     bool publishInfo(InfoType type = InfoType::INFO);
     bool publishInfo(const std::string &type);
 
-    /// @brief Builds the validated hardware configuration JSON document.
-    TelemetryResult getHardware() const;
-
-    /// @brief Builds the canonical positional MessagePack hardware document.
-    TelemetryResult getHardwareMessagePack() const;
-
-    /// @brief Expands the current positional hardware encoding to its named
-    /// logical JSON shape. Rejects unknown versions and malformed layouts.
-    static bool decodeHardware(const std::string &encoded, JsonDocument &into);
-
-    /// @brief Publishes the retained hardware configuration document.
-    bool publishHardware();
-
-    /// @brief /info, canonical hardware, system, network, and heartbeat when enabled.
+    /// @brief /info, system, network, and heartbeat when enabled.
     /// True only if every enabled publication went out.
     bool publishAll();
 
@@ -94,8 +77,6 @@ private:
     void appendOta(JsonObject dst) const;
     void appendSystem(JsonObject dst) const;
     void appendNetwork(JsonObject dst) const;
-    void buildNamedHardware(JsonDocument &doc) const;
-    void buildPositionalHardware(JsonDocument &doc) const;
 
     bool started_ = false;
     uint32_t heartbeatCounter_ = 0;

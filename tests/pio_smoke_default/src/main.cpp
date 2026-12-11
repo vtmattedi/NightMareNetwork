@@ -171,8 +171,7 @@ public:
             lastConsumePacked = payload;
             consumeWasRetained = retained;
         }
-        if (NightMare::Text::endsWith(topic, "/manifest") || NightMare::Text::endsWith(topic, "/manifest/consume") ||
-            NightMare::Text::endsWith(topic, "/hardware"))
+        if (NightMare::Text::endsWith(topic, "/manifest") || NightMare::Text::endsWith(topic, "/manifest/consume"))
             ++bareDocumentPublishes;
         if (NightMare::Text::endsWith(topic, "/event"))
         {
@@ -305,25 +304,6 @@ bool acceptStateWrite(ManagedState<int> &, const int &)
     return true;
 }
 
-bool hasHardwareDiagnostic(const NMHardware::Profile &profile,
-                           NMHardware::DiagnosticCode code)
-{
-    const NMHardware::ValidationResult validation =
-        NMHardware::validateHwConfig(profile);
-    for (size_t i = 0; i < validation.diagnosticCount; ++i)
-        if (validation.diagnostics[i].code == code) return true;
-    return false;
-}
-
-bool graphNodeMatches(const NMHardware::TopologyGraph &graph, size_t nodeIndex,
-                      const char *assembly, const char *owner, const char *endpoint)
-{
-    if (nodeIndex >= graph.nodeCount) return false;
-    const NMHardware::GraphNode &node = graph.nodes[nodeIndex];
-    return node.assembly < graph.assemblyCount &&
-           graph.assemblies[node.assembly].path == assembly &&
-           !strcmp(node.owner, owner) && !strcmp(node.endpoint, endpoint);
-}
 }
 
 void setup()
@@ -509,9 +489,7 @@ void setup()
         resolveResourceConsumeManifestTopic("smoke", DocumentFormat::MSGPACK) ==
             "smoke/manifest/consume/msgpack" &&
         resolveResourceManifestTopic("smoke", DocumentFormat::JSON) ==
-            "smoke/manifest/json" &&
-        resolveDocumentTopic("smoke", "hardware", DocumentFormat::MSGPACK) ==
-            "smoke/hardware/msgpack";
+            "smoke/manifest/json";
 
     ResourcesManager consumeManager;
     RecordingPublisher consumePublisher;
@@ -815,244 +793,12 @@ void setup()
                         timezoneQuery.result && timezoneQuery.response.find(timezone) != std::string::npos &&
                             timezoneSet.result && gDeviceIdentity.getTimezone() == timezone &&
                             !invalidAdopt.result);
-    const NMHardware::Profile profile = NMHardware::getProfile();
-    static const NMHardware::ValidationResult hardwareValidation =
-        NMHardware::validateHwConfig(profile);
-    size_t standardDefinitionCount = 0;
-    const NMHardware::HardwareDefinition *standardDefinitions =
-        NMHardware::standardDefinitions(standardDefinitionCount);
-    static const NMHardware::Assembly catalogRoots[] = {
-        {"mycroft", "mycroft-y-controller-rev1"},
-        {"catalog_probe", "ds18b20-waterproof-probe"},
-        {"catalog_relay", "generic-relay-module-1ch"},
-    };
-    const NMHardware::Profile catalogProfile{
-        "mycroft/esp32", standardDefinitions, standardDefinitionCount,
-        catalogRoots, 3, nullptr, 0};
-    const bool standardDefinitionsValid =
-        NMHardware::validateHwConfig(catalogProfile).valid();
-    static const NMHardware::Connection illegalBoundary[] = {
-        {{"controller", NMHardware::EndpointKind::DeviceTerminal, "mcu", "GPIO4"},
-         {"probe", NMHardware::EndpointKind::DeviceTerminal, "sensor", "DATA"}},
-    };
-    const NMHardware::Profile illegalBoundaryProfile{
-        profile.hostAssembly, profile.definitions, profile.definitionCount,
-        profile.roots, profile.rootCount, illegalBoundary, 1};
-    const bool boundaryRejected = hasHardwareDiagnostic(
-        illegalBoundaryProfile,
-        NMHardware::DiagnosticCode::CrossAssemblyDeviceConnection);
-    static const NMHardware::Connection canonicalConflict[] = {
-        {{"controller", NMHardware::EndpointKind::ConnectorContact, "j_temp", "VDD"},
-         {"controller", NMHardware::EndpointKind::ConnectorContact, "j_temp", "GND"}},
-    };
-    const NMHardware::Profile canonicalConflictProfile{
-        profile.hostAssembly, profile.definitions, profile.definitionCount,
-        profile.roots, profile.rootCount, canonicalConflict, 1};
-    const bool canonicalConflictRejected = hasHardwareDiagnostic(
-        canonicalConflictProfile, NMHardware::DiagnosticCode::CanonicalNetConflict);
-
-    static const NMHardware::Assembly validRoot[] = {{"root"}};
-    static const NMHardware::Assembly nullIdChildren[] = {
-        {"child", "referenced-definition"}};
-    static const NMHardware::HardwareDefinition nullIdDefinitions[] = {
-        {nullptr, NMHardware::AssemblyKind::Generic, nullptr, nullptr, nullptr,
-         {nullIdChildren, 1}}};
-    const NMHardware::Profile nullIdProfile{
-        "root", nullIdDefinitions, 1, validRoot, 1, nullptr, 0};
-    const bool nullIdRejected = hasHardwareDiagnostic(
-        nullIdProfile, NMHardware::DiagnosticCode::InvalidId);
-
-    static const NMHardware::Assembly invalidIdRoot[] = {{"bad/root"}};
-    const NMHardware::Profile invalidIdProfile{
-        "bad/root", nullptr, 0, invalidIdRoot, 1, nullptr, 0};
-    const bool invalidIdRejected = hasHardwareDiagnostic(
-        invalidIdProfile, NMHardware::DiagnosticCode::InvalidId);
-
-    static const NMHardware::Assembly unknownDefinitionRoot[] = {
-        {"root", "does-not-exist"}};
-    const NMHardware::Profile unknownDefinitionProfile{
-        "root", nullptr, 0, unknownDefinitionRoot, 1, nullptr, 0};
-    const bool unknownDefinitionRejected = hasHardwareDiagnostic(
-        unknownDefinitionProfile, NMHardware::DiagnosticCode::UnknownDefinition);
-
-    static const NMHardware::Assembly cycleAChildren[] = {{"b", "cycle-b"}};
-    static const NMHardware::Assembly cycleBChildren[] = {{"a", "cycle-a"}};
-    static const NMHardware::HardwareDefinition cycleDefinitions[] = {
-        {"cycle-a", NMHardware::AssemblyKind::Generic, nullptr, nullptr, nullptr,
-         {cycleAChildren, 1}},
-        {"cycle-b", NMHardware::AssemblyKind::Generic, nullptr, nullptr, nullptr,
-         {cycleBChildren, 1}},
-    };
-    static const NMHardware::Assembly cycleRoot[] = {{"root", "cycle-a"}};
-    const NMHardware::Profile cycleProfile{
-        "root", cycleDefinitions, 2, cycleRoot, 1, nullptr, 0};
-    const bool cycleRejected = hasHardwareDiagnostic(
-        cycleProfile, NMHardware::DiagnosticCode::DefinitionCycle);
-
-    static const NMHardware::Device duplicateDefinitionDevices[] = {{"duplicate"}};
-    static const NMHardware::HardwareDefinition duplicateMemberDefinitions[] = {
-        {"duplicate-members", NMHardware::AssemblyKind::Generic,
-         nullptr, nullptr, nullptr,
-         {nullptr, 0, duplicateDefinitionDevices, 1}}};
-    static const NMHardware::Device duplicateInstanceDevices[] = {{"duplicate"}};
-    static const NMHardware::Assembly duplicateMemberRoot[] = {
-        {"root", "duplicate-members", nullptr, NMHardware::AssemblyKind::Generic,
-         nullptr, nullptr, nullptr, nullptr,
-         {nullptr, 0, duplicateInstanceDevices, 1}}};
-    const NMHardware::Profile duplicateMemberProfile{
-        "root", duplicateMemberDefinitions, 1, duplicateMemberRoot, 1, nullptr, 0};
-    const bool duplicateMemberRejected = hasHardwareDiagnostic(
-        duplicateMemberProfile, NMHardware::DiagnosticCode::DuplicateMember);
-
-    static const NMHardware::Connection unresolvedEndpoints[] = {
-        {{"controller", NMHardware::EndpointKind::DeviceTerminal, "mcu", "missing"},
-         {"controller", NMHardware::EndpointKind::ConnectorContact, "j_temp", "DATA"}},
-        {{"controller", NMHardware::EndpointKind::DeviceTerminal, "mcu", "GPIO4"},
-         {"controller", NMHardware::EndpointKind::ConnectorContact, "j_temp", "missing"}},
-    };
-    const NMHardware::Profile unresolvedProfile{
-        profile.hostAssembly, profile.definitions, profile.definitionCount,
-        profile.roots, profile.rootCount, unresolvedEndpoints, 2};
-    const bool unresolvedTerminalRejected = hasHardwareDiagnostic(
-        unresolvedProfile, NMHardware::DiagnosticCode::TerminalNotFound);
-    const bool unresolvedContactRejected = hasHardwareDiagnostic(
-        unresolvedProfile, NMHardware::DiagnosticCode::ContactNotFound);
-
-    static const NMHardware::Connection duplicateConnections[] = {
-        {{"controller", NMHardware::EndpointKind::ConnectorContact, "j_temp", "VDD"},
-         {"controller", NMHardware::EndpointKind::ConnectorContact, "j_temp", "DATA"}},
-        {{"controller", NMHardware::EndpointKind::ConnectorContact, "j_temp", "DATA"},
-         {"controller", NMHardware::EndpointKind::ConnectorContact, "j_temp", "VDD"}},
-    };
-    const NMHardware::Profile duplicateConnectionProfile{
-        profile.hostAssembly, profile.definitions, profile.definitionCount,
-        profile.roots, profile.rootCount, duplicateConnections, 2};
-    const bool duplicateConnectionRejected = hasHardwareDiagnostic(
-        duplicateConnectionProfile, NMHardware::DiagnosticCode::DuplicateConnection);
-
-    static const NMHardware::Connection selfConnection[] = {
-        {{"controller", NMHardware::EndpointKind::ConnectorContact, "j_temp", "DATA"},
-         {"controller", NMHardware::EndpointKind::ConnectorContact, "j_temp", "DATA"}},
-    };
-    const NMHardware::Profile selfConnectionProfile{
-        profile.hostAssembly, profile.definitions, profile.definitionCount,
-        profile.roots, profile.rootCount, selfConnection, 1};
-    const bool selfConnectionRejected = hasHardwareDiagnostic(
-        selfConnectionProfile, NMHardware::DiagnosticCode::SelfConnection);
-
-    static char capacityIds[NMHardware::MaxGraphAssemblies][8];
-    alignas(NMHardware::Assembly) static unsigned char capacityStorage[
-        sizeof(NMHardware::Assembly) * NMHardware::MaxGraphAssemblies];
-    NMHardware::Assembly *capacityChildren =
-        reinterpret_cast<NMHardware::Assembly *>(capacityStorage);
-    for (size_t i = 0; i < NMHardware::MaxGraphAssemblies; ++i)
-    {
-        snprintf(capacityIds[i], sizeof(capacityIds[i]), "a%u",
-                 static_cast<unsigned>(i));
-        new (&capacityChildren[i]) NMHardware::Assembly(capacityIds[i]);
-    }
-    const NMHardware::Assembly capacityRoot(
-        "capacity", nullptr, nullptr, NMHardware::AssemblyKind::Generic,
-        nullptr, nullptr, nullptr, nullptr,
-        {capacityChildren, NMHardware::MaxGraphAssemblies});
-    const NMHardware::Profile capacityProfile{
-        "capacity", nullptr, 0, &capacityRoot, 1, nullptr, 0};
-    const bool capacityRejected = hasHardwareDiagnostic(
-        capacityProfile, NMHardware::DiagnosticCode::CapacityExceeded);
-
-    static NMHardware::TopologyGraph topologyGraph;
-    static NMHardware::InferredNets inferredNets;
-    const bool graphBuilt = NMHardware::buildTopologyGraph(profile, topologyGraph) &&
-                            NMHardware::inferNets(topologyGraph, inferredNets);
-    int controllerData = -1;
-    int probeData = -1;
-    for (size_t i = 0; i < topologyGraph.nodeCount; ++i)
-    {
-        if (graphNodeMatches(topologyGraph, i, "controller", "mcu", "GPIO4"))
-            controllerData = static_cast<int>(i);
-        if (graphNodeMatches(topologyGraph, i, "probe", "sensor", "DATA"))
-            probeData = static_cast<int>(i);
-    }
-    const bool dataNetInferred = controllerData >= 0 && probeData >= 0 &&
-        inferredNets.netByNode[controllerData] == inferredNets.netByNode[probeData];
-    static NMHardware::TopologyGraph catalogGraph;
-    static NMHardware::InferredNets catalogNets;
-    const bool catalogGraphBuilt = NMHardware::buildTopologyGraph(catalogProfile, catalogGraph) &&
-                                   NMHardware::inferNets(catalogGraph, catalogNets);
-    int nestedMcu = -1;
-    int nestedDisplay = -1;
-    for (size_t i = 0; i < catalogGraph.nodeCount; ++i)
-    {
-        if (graphNodeMatches(catalogGraph, i, "mycroft/esp32", "mcu", "GPIO4"))
-            nestedMcu = static_cast<int>(i);
-        if (graphNodeMatches(catalogGraph, i, "mycroft", "display", "SCK"))
-            nestedDisplay = static_cast<int>(i);
-    }
-    const bool nestedDefinitionPathsWork = catalogGraphBuilt && nestedMcu >= 0 &&
-        nestedDisplay >= 0 &&
-        catalogNets.netByNode[nestedMcu] == catalogNets.netByNode[nestedDisplay];
-    static NMHardware::TopologyGraph illegalGraph;
-    NMHardware::ValidationResult illegalGraphDiagnostics;
-    const bool illegalGraphRejected =
-        !NMHardware::buildTopologyGraph(illegalBoundaryProfile, illegalGraph,
-                                        &illegalGraphDiagnostics) &&
-        topologyGraph.edgeCount >= profile.connectionCount &&
-        illegalGraph.edgeCount == topologyGraph.edgeCount - profile.connectionCount;
-    const TelemetryResult hardware = Telemetry.getHardware();
-    const TelemetryResult packedHardware = Telemetry.getHardwareMessagePack();
-    JsonDocument decodedHardware;
-    const bool hardwareDecoded = packedHardware.valid &&
-        TelemetryService::decodeHardware(packedHardware.data, decodedHardware);
-    std::string decodedHardwareJson;
-    serializeJson(decodedHardware, decodedHardwareJson);
-    JsonDocument badHardwareVersion;
-    JsonArray badVersionRoot = badHardwareVersion.to<JsonArray>();
-    badVersionRoot.add(NMHardware::HardwareEncodingVersion + 1);
-    badVersionRoot.add(NMHardware::HwConfigVersion);
-    badVersionRoot.add("main");
-    badVersionRoot.add<JsonArray>();
-    badVersionRoot.add<JsonArray>();
-    badVersionRoot.add<JsonArray>();
-    std::string badVersionPayload;
-    serializeMsgPack(badHardwareVersion, badVersionPayload);
-    JsonDocument malformedHardware;
-    JsonArray malformedRoot = malformedHardware.to<JsonArray>();
-    malformedRoot.add(NMHardware::HardwareEncodingVersion);
-    malformedRoot.add(NMHardware::HwConfigVersion);
-    malformedRoot.add("main");
-    std::string malformedPayload;
-    serializeMsgPack(malformedHardware, malformedPayload);
-    JsonDocument rejectedHardware;
-    const bool hardwareFailuresSafe =
-        !TelemetryService::decodeHardware(badVersionPayload, rejectedHardware) &&
-        !TelemetryService::decodeHardware(malformedPayload, rejectedHardware);
-    const TelemetryResult info = Telemetry.getInfo();
-    const NightMareResults hardwareCommand = handleNightMareCommand("HW JSON");
-    const NightMareResults removedConnections = handleNightMareCommand("INFO HWCONNECTIONS");
-    smokeState.setFlag("hardware_topology",
-                        hardwareValidation.valid() && standardDefinitionsValid &&
-                            boundaryRejected && canonicalConflictRejected &&
-                            nullIdRejected && invalidIdRejected &&
-                            unknownDefinitionRejected && cycleRejected &&
-                            duplicateMemberRejected && unresolvedTerminalRejected &&
-                            unresolvedContactRejected && duplicateConnectionRejected &&
-                            selfConnectionRejected && capacityRejected &&
-                            graphBuilt && dataNetInferred && nestedDefinitionPathsWork &&
-                            illegalGraphRejected &&
-                            hardware.valid && hardwareDecoded && hardwareFailuresSafe &&
-                            decodedHardwareJson == hardware.data &&
-                            hardware.data.find("esp32-devkit:test") != std::string::npos &&
-                            hardware.data.find("\"version\":2") != std::string::npos &&
-                            hardware.data.find("\"host_assembly\":\"controller\"") != std::string::npos &&
-                            hardware.data.find("\"definitions\"") != std::string::npos &&
-                            hardware.data.find("\"kind\":\"sensor_probe\"") != std::string::npos &&
-                            hardware.data.find("\"canonical_net\":\"GND\"") != std::string::npos &&
-                            hardware.data.find("\"wire\":{\"color\":\"yellow\"}") != std::string::npos &&
-                            hardware.data.find("\"a\"") != std::string::npos &&
-                            hardware.data.find("\"connections\"") != std::string::npos &&
-                            hardware.data.find("\"nets\"") == std::string::npos && info.valid &&
-                            info.data.find("hwconnections") == std::string::npos &&
-                            hardwareCommand.result && !removedConnections.result);
+    // /info says what hardware this is; a build that names no board says nothing.
+    const TelemetryResult info = Telemetry.getInfo(InfoType::HARDWARE);
+    smokeState.setFlag("info_hardware",
+                       info.valid && info.data.find("\"chip\":") != std::string::npos &&
+                           info.data.find("\"flash_bytes\":") != std::string::npos &&
+                           info.data.find("\"board\":") == std::string::npos);
     // Events: transient occurrences. Never retained, never replayed, never state.
     // A clean persisted-source file keeps this independent of earlier runs.
     NightMare::Storage::remove("/remoteresources.json");

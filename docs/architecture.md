@@ -238,8 +238,6 @@ Current retained families include:
 ```text
 <device>/status
 <device>/info
-<device>/hardware/msgpack
-<device>/hardware/json        optional
 <device>/telemetry/system
 <device>/telemetry/network
 <device>/telemetry/heartbeat
@@ -391,9 +389,6 @@ Telemetry is separated by lifecycle rather than by every possible category.
 ```text
 /info
     mostly static / boot-scoped aggregate
-
-/hardware/msgpack
-    canonical reconstructable hardware configuration
 
 /telemetry/system
     regular runtime health

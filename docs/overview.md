@@ -166,10 +166,6 @@ NightMare separates information by lifecycle.
 <device>/info
     mostly static / boot-scoped description
 
-<device>/hardware/msgpack
-    hardware configuration v2: assemblies, reusable definitions, devices,
-    connectors, and explicit physical connections; nets are inferred
-
 <device>/telemetry/system
     runtime system health
 

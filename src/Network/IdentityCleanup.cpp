@@ -48,6 +48,7 @@ IdentityCleanupResult processPendingIdentityCleanup()
     {
         // The framework documents the old address left retained. Each empty
         // retained publish deletes one; an absent one costs nothing.
+        // The hardware/* documents are only published by older firmware.
         static const char *const Documents[] = {
             "info", "hardware/msgpack", "hardware/json", "telemetry/system",
             "telemetry/network", "manifest/json", "manifest/consume/json",

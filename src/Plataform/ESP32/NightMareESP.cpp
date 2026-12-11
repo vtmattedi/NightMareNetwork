@@ -55,7 +55,6 @@ namespace
         "PublishConsumeManifest",
         "PublishResourceStates",
         "PublishInfo",
-        "PublishHardware",
         "PublishTelemetry",
         "Count"};
 
@@ -126,16 +125,10 @@ namespace
 #else
             return true;
 #endif
-        case SystemRequest::PublishHardware:
-#if NM_ENABLE_TELEMETRY
-            return Telemetry.publishHardware();
-#else
-            return true;
-#endif
         case SystemRequest::PublishTelemetry:
 #if NM_ENABLE_TELEMETRY
             {
-                // INFO and hardware have their own requests.
+                // INFO has its own request.
                 const bool system = Telemetry.publishInfo(InfoType::SYSTEM);
                 const bool network = Telemetry.publishInfo(InfoType::NETWORK);
                 const bool heartbeat = !HeartbeatEnabled.value() ||

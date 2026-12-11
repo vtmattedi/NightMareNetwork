@@ -1042,7 +1042,6 @@ enum class SystemRequest : uint16_t
     PublishConsumeManifest,
     PublishResourceStates,
     PublishInfo,
-    PublishHardware,
     Count
 };
 
@@ -1260,13 +1259,6 @@ bool Telemetry.publishInfo(
 
 bool Telemetry.publishInfo(
     const std::string &type);
-
-TelemetryResult Telemetry.getHardware() const;
-TelemetryResult Telemetry.getHardwareMessagePack() const;
-static bool TelemetryService::decodeHardware(
-    const std::string &encoded,
-    JsonDocument &into);
-bool Telemetry.publishHardware();
 
 bool Telemetry.publishAll();
 ```
@@ -1583,166 +1575,10 @@ void loop()
 }
 ```
 
-## HardwareProfile
-
-```cpp
-namespace NMHardware
-{
-constexpr uint8_t HwConfigVersion = 2;
-constexpr uint8_t HardwareEncodingVersion = 1;
-
-enum class AssemblyKind
-{
-    CustomBoard, MarketBoard, Module, SensorProbe,
-    Panel, Enclosure, External, Generic
-};
-
-enum class ConnectorKind
-{
-    Header, ScrewTerminal, Jst, Usb, Terminal,
-    DirectPin, DirectWire, Generic
-};
-
-enum class CanonicalNet
-{
-    None, Gnd, Vcc, V3v3, V5v,
-    AcPhase, AcNeutral, ProtectiveEarth
-};
-
-struct Terminal { const char *id; CanonicalNet canonicalNet; const char *name; };
-struct ConnectorContact { const char *id; CanonicalNet canonicalNet; const char *name; };
-
-struct Device
-{
-    const char *id;
-    const Terminal *terminals;
-    size_t terminalCount;
-    const char *name;
-    const char *kind;
-    const char *model;
-    const char *manufacturer;
-};
-
-struct Connector
-{
-    const char *id;
-    const ConnectorContact *contacts;
-    size_t contactCount;
-    const char *name;
-    ConnectorKind kind;
-    const char *model;
-    const char *manufacturer;
-};
-
-enum class EndpointKind { DeviceTerminal, ConnectorContact };
-
-struct EndpointRef
-{
-    const char *assembly;
-    EndpointKind kind;
-    const char *owner;
-    const char *endpoint;
-};
-
-struct WireMetadata
-{
-    const char *color;
-    const char *gauge;
-    const char *label;
-    uint32_t lengthMm;
-};
-
-struct Connection
-{
-    EndpointRef a;
-    EndpointRef b;
-    WireMetadata wire;
-};
-
-struct Assembly;
-
-struct AssemblyMembers
-{
-    const Assembly *assemblies;
-    size_t assemblyCount;
-    const Device *devices;
-    size_t deviceCount;
-    const Connector *connectors;
-    size_t connectorCount;
-    const Connection *connections;
-    size_t connectionCount;
-};
-
-struct Assembly
-{
-    const char *id;
-    const char *definition;
-    const char *name;
-    AssemblyKind kind;
-    const char *model;
-    const char *manufacturer;
-    const char *serialNumber;
-    const char *location;
-    AssemblyMembers members;
-};
-
-struct HardwareDefinition
-{
-    const char *id;
-    AssemblyKind kind;
-    const char *name;
-    const char *model;
-    const char *manufacturer;
-    AssemblyMembers members;
-};
-
-struct ValidationResult;
-struct TopologyGraph;
-struct InferredNets;
-
-struct Profile
-{
-    const char *hostAssembly;
-    const HardwareDefinition *definitions;
-    size_t definitionCount;
-    const Assembly *roots;
-    size_t rootCount;
-    const Connection *connections;
-    size_t connectionCount;
-};
-
-ValidationResult validateHwConfig(const Profile &config);
-bool buildTopologyGraph(const Profile &config, TopologyGraph &graph,
-                        ValidationResult *diagnostics = nullptr);
-bool inferNets(const TopologyGraph &graph, InferredNets &nets);
-const char *assemblyModel(const Profile &config, const char *absolutePath);
-Profile getProfile();
-
-const HardwareDefinition &esp32C3SuperMiniRev1();
-const HardwareDefinition &mycroftYControllerRev1();
-const HardwareDefinition &ds18b20ProbeDefinition();
-const HardwareDefinition &genericRelayModule1Ch();
-const HardwareDefinition *standardDefinitions(size_t &count);
-}
-```
-
 `startNightMareESP()` initializes persistent settings through DeviceIdentity
 and immediately restores all currently bound Configs before Scheduler,
 telemetry, WiFi, or MQTT startup. Before this restore, Configs contain their
 firmware defaults.
-
-The complete declarations, constructors, diagnostic codes, and fixed graph
-capacities are in `NightMare/HardwareProfile.h`. The normative semantics and
-JSON field contract are in [Hardware configuration v2](hwconfig-v2-model.md).
-Canonical identities are exact; `VCC` is not a wildcard for an unknown positive
-rail. Effective assemblies receive graph indices, and `GraphNode::assembly`
-stores that index rather than a copied path.
-
-A consuming project may provide `NightMareHardware.h` with:
-
-```cpp
-NMHardware::Profile projectProfile();
-```
 
 ## Logging
 

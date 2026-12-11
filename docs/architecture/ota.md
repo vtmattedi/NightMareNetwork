@@ -168,8 +168,8 @@ by the ESP-IDF SDK on both sides: `nm-ota pack` reads it from the image header t
 people: `nm-ota pack` fills it with the chip unless `--board` or `custom_nm_board` in
 `platformio.ini` give something more readable. No receiver or sender compares it.
 
-**Older receivers.** Firmware built before 2026-12-08 compared `board` with its hardware
-profile's model exactly (`wrong_board`). To update such a board, pack its first chip-only image
+**Older receivers.** Firmware built before 2026-12-08 compared `board` with its (since
+removed) hardware profile's model exactly (`wrong_board`). To update such a board, pack its first chip-only image
 with `--board` set to the model it reports in `/info` `ota.board`; once it runs the new
 firmware the label no longer matters.
 

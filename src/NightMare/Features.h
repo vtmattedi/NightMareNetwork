@@ -60,6 +60,12 @@
 #ifndef NM_FIRMWARE_VERSION
 #define NM_FIRMWARE_VERSION "unspecified"
 #endif
+// The board this firmware runs on, as people know it: "M5Stack NanoC6". Published
+// as /info hardware.board next to the chip and memory facts. Empty publishes no
+// board name.
+#ifndef NM_BOARD_NAME
+#define NM_BOARD_NAME ""
+#endif
 // Which program this is, as opposed to which board it runs on: "sherlock", "holmes".
 // Published in status and info so others can find every node running it. 1-32 characters
 // of [a-z0-9-] starting with a letter; keep it stable, consumers match on it. Empty

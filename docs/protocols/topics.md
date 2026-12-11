@@ -69,8 +69,6 @@ The current standard topic families are:
 <device>/status
 
 <device>/info
-<device>/hardware/msgpack
-<device>/hardware/json
 <device>/telemetry/system
 <device>/telemetry/network
 <device>/telemetry/heartbeat
@@ -108,8 +106,6 @@ NightMare uses retained messages for current state and current description.
 |---|---:|---|
 | `<device>/status` | yes | name, hardware signature, timezone + online/offline presence |
 | `<device>/info` | yes | boot-scoped/static device information |
-| `<device>/hardware/msgpack` | yes | canonical positional hardware configuration |
-| `<device>/hardware/json` | yes | optional readable hardware sibling |
 | `<device>/telemetry/system` | yes | last published runtime system telemetry |
 | `<device>/telemetry/network` | yes | last published network bookkeeping |
 | `<device>/manifest/msgpack` | yes | compact positional Resource manifest |
