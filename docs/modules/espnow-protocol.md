@@ -135,6 +135,9 @@ The client always broadcasts CONNECT. This does two jobs:
 - The appended stable gateway id is the same id used by MQTT gateway topics.
   It correlates discovery with retained readiness but is public metadata, not
   authentication; only the PSK handshake authenticates the peer.
+- A client whose gateway answered the CONNECT before any beacon arrived has no
+  gateway id yet. It takes it from that gateway's next beacon and publishes its
+  status and Last Will again with `via.gateway`.
 - The appended boot generation is a hardware-random 64-bit value created once
   inside NMNW on each gateway boot. Legacy beacons may omit it.
 

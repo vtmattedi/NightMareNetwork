@@ -38,6 +38,8 @@ TaskHandle_t worker = nullptr;
 volatile bool workerRun = false;
 volatile bool workerExited = true;
 bool connectedReported = false;
+// The gateway id the last announced status carried; it can arrive after it.
+std::string announcedGateway;
 volatile bool serviceEnabled = false;
 volatile bool serviceSuspended = false;
 volatile NightMare::ConnectivityState serviceState = NightMare::ConnectivityState::STOPPED;
@@ -132,6 +134,7 @@ void handle(const Event &event)
         // it is rebuilt once this session becomes the transport, with the
         // gateway id it reports.
         connectedReported = true;
+        announcedGateway = NightMare::EspNowClient::gatewayId();
         serviceState = NightMare::ConnectivityState::CONNECTED;
         NightMare::OnConnectedIngress(NightMare::ConnectionType::ESP_NOW);
         serviceChanged();
@@ -151,13 +154,34 @@ void handle(const Event &event)
     }
 }
 
+// The status and the Last Will name the gateway (`via.gateway`), which is how a
+// reader takes this device offline with it. Both are redone once the id is known.
+void announceGatewayIfLearnt()
+{
+    if (!connectedReported)
+        return;
+    const std::string id = NightMare::EspNowClient::gatewayId();
+    if (id.empty() || id == announcedGateway)
+        return;
+    announcedGateway = id;
+    if (NightMare::GetActiveConnection() != NightMare::ConnectionType::ESP_NOW ||
+        NightMare::GetConnectionState() != NightMare::ConnectionState::CONNECTED)
+        return;
+    applyLastWill();
+    NightMare::PublishText(gDeviceIdentity.topic("status"),
+                           NightMare::ConnectionDeviceStatusJson(true), true);
+}
+
 void workerTask(void *)
 {
     while (workerRun)
     {
         Event *event = nullptr;
         if (xQueueReceive(events, &event, pdMS_TO_TICKS(200)) != pdTRUE)
+        {
+            announceGatewayIfLearnt();
             continue;
+        }
         handle(*event);
         delete event;
     }

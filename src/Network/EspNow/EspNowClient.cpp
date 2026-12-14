@@ -606,6 +606,20 @@ namespace NightMare::EspNowClient
             portEXIT_CRITICAL(&lock);
         }
 
+        // A gateway chosen by its CHALLENGE (our broadcast CONNECT reached it
+        // before any beacon reached us) has no id yet: its next beacon names it.
+        void learnGatewayId(const Frame &beacon)
+        {
+            if (selectedGatewayId[0] != '\0')
+                return;
+            char id[sizeof(selectedGatewayId)] = {};
+            if (!beaconGatewayId(beacon, id, sizeof(id)))
+                return;
+            portENTER_CRITICAL(&lock);
+            memcpy(selectedGatewayId, id, sizeof(selectedGatewayId));
+            portEXIT_CRITICAL(&lock);
+        }
+
         bool updateGatewayGeneration(const Frame &beacon, uint64_t &previous, uint64_t &next)
         {
             if (!beaconGeneration(beacon, next))
@@ -968,6 +982,7 @@ namespace NightMare::EspNowClient
             case FrameType::BEACON:
                 if (fromGateway)
                 {
+                    learnGatewayId(rx.frame);
                     uint64_t previous = 0;
                     uint64_t next = 0;
                     if (!updateGatewayGeneration(rx.frame, previous, next))
