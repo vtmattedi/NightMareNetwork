@@ -35,7 +35,7 @@ TimeType::TimeType(uint8_t hour, uint8_t minute, uint8_t second)
 
 std::string TimeType::toString() const
 {
-    char encoded[9];
+    char encoded[16]; // hours_, minutes_ and seconds_ are bytes: up to 3 digits each
     snprintf(encoded, sizeof(encoded), "%02u:%02u:%02u",
              static_cast<unsigned>(hours_), static_cast<unsigned>(minutes_),
              static_cast<unsigned>(seconds_));
