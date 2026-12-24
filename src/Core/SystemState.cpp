@@ -11,7 +11,7 @@ struct BitLocation
 constexpr BitLocation locate(uint16_t index)
 {
     return {
-        index >> 5,
+        static_cast<size_t>(index >> 5),
         uint32_t{1} << (index & 31)
     };
 }
