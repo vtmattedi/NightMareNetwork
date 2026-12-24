@@ -7,6 +7,8 @@
 #include <Core/TopicNamespace.h>
 #include "esp_heap_caps.h"
 #include "esp_wifi.h"
+#include "esp_netif.h"
+#include "esp_system.h"
 #include <atomic>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -503,10 +505,12 @@ static void log_link_health(const char *why)
 {
     wifi_ap_record_t ap = {};
     const bool haveAp = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
-    LOG_WARNING(TAG, "%s: internal heap free=%u min=%u largest=%u, rssi=%d ch=%u, inflight=%d",
+    LOG_WARNING(TAG, "%s: internal heap free=%u min=%u largest=%u, psram free=%u min=%u, rssi=%d ch=%u, inflight=%d",
              why, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
              haveAp ? ap.rssi : 0, haveAp ? (unsigned)ap.primary : 0u, s_inflight.load());
 }
 
@@ -713,6 +717,140 @@ static void publisher_task(void *)
     }
 }
 
+// --- Link supervisor -------------------------------------------------------------
+// esp-mqtt reconnects on its own, but nothing noticed a session that stayed
+// "connected" while the broker no longer answered: the publish window filled up
+// with unacked QoS1 messages and every later publish was dropped, for days. The
+// supervisor watches from outside and escalates:
+//   1. publishes unacked and no PUBACK for SUP_STALL_MS -> drop the session
+//   2. offline with an IP for SUP_REBUILD_MS             -> stop/start the client
+//   3. offline with an IP for SUP_REBOOT_MS              -> reboot
+// Time without an IP address doesn't count: that is the Wi-Fi layer's to fix.
+// A recovery call can itself wedge on the client's API lock, so each one runs
+// under a deadline timer that reboots if it hasn't returned.
+#define SUP_POLL_MS 5000
+#define SUP_STALL_MS 120000
+#define SUP_REBUILD_MS 300000
+#define SUP_REBOOT_MS 900000
+#define SUP_HEAP_LOG_MS 300000
+#define SUP_RECOVERY_DEADLINE_US (60LL * 1000 * 1000)
+#define SUPERVISOR_STACK_SIZE 4096
+#define SUPERVISOR_PRIORITY 3
+static esp_timer_handle_t s_recoveryDeadline = NULL;
+
+static void recovery_deadline_cb(void *)
+{
+    esp_restart(); // a recovery call never returned: the client is wedged beyond repair
+}
+
+static void reboot_now(const char *why)
+{
+    LOG_ERROR(TAG, "supervisor: rebooting: %s", why);
+    vTaskDelay(pdMS_TO_TICKS(200)); // let the line out
+    esp_restart();
+}
+
+static bool station_has_ip(void)
+{
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t info = {};
+    return netif != NULL && esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr != 0;
+}
+
+static void log_heap(const char *why)
+{
+    LOG(TAG, "%s: heap internal free=%u min=%u largest=%u | psram free=%u min=%u largest=%u", why,
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+        (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
+        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+}
+
+// Runs `action` with the deadline armed.
+template <typename Action> static void recover_with_deadline(Action action)
+{
+    if (s_recoveryDeadline != NULL)
+        esp_timer_start_once(s_recoveryDeadline, SUP_RECOVERY_DEADLINE_US);
+    action();
+    if (s_recoveryDeadline != NULL)
+        esp_timer_stop(s_recoveryDeadline);
+}
+
+static void supervisor_task(void *)
+{
+    int64_t offlineSinceUs = 0;  // 0: not counting
+    int64_t progressUs = nowUs(); // last time the broker acked something or nothing was waiting on it
+    int64_t lastHeapLogUs = nowUs();
+    uint32_t lastAcked = s_acked.load();
+    bool rebuilt = false;
+
+    while (1)
+    {
+        vTaskDelay(pdMS_TO_TICKS(SUP_POLL_MS));
+        const int64_t now = nowUs();
+
+        if ((now - lastHeapLogUs) / 1000 >= SUP_HEAP_LOG_MS)
+        {
+            lastHeapLogUs = now;
+            log_heap("periodic");
+        }
+
+        if (s_connected.load(std::memory_order_acquire))
+        {
+            offlineSinceUs = 0;
+            rebuilt = false;
+            const uint32_t acked = s_acked.load();
+            if (acked != lastAcked || s_inflight.load() == 0)
+            {
+                lastAcked = acked;
+                progressUs = now;
+                continue;
+            }
+            if ((now - progressUs) / 1000 < SUP_STALL_MS)
+                continue;
+            LOG_ERROR(TAG, "supervisor: %d publish(es) unacked, no PUBACK for %lds: dropping the session",
+                      s_inflight.load(), (long)((now - progressUs) / 1000000));
+            log_link_health("supervisor");
+            log_session_summary();
+            log_tcp_state("supervisor");
+            progressUs = now; // give the new session its own SUP_STALL_MS
+            recover_with_deadline([] { esp_mqtt_client_disconnect(s_client); });
+            continue;
+        }
+
+        progressUs = now;
+        lastAcked = s_acked.load();
+        if (!station_has_ip())
+        {
+            offlineSinceUs = 0;
+            continue;
+        }
+        if (offlineSinceUs == 0)
+            offlineSinceUs = now;
+        const int64_t offlineMs = (now - offlineSinceUs) / 1000;
+        if (offlineMs >= SUP_REBOOT_MS)
+        {
+            log_link_health("supervisor");
+            reboot_now("broker unreachable although the station has an IP");
+        }
+        else if (offlineMs >= SUP_REBUILD_MS && !rebuilt)
+        {
+            rebuilt = true;
+            LOG_ERROR(TAG, "supervisor: broker unreachable for %lds with an IP: restarting the client",
+                      (long)(offlineMs / 1000));
+            log_link_health("supervisor");
+            recover_with_deadline([] {
+                esp_mqtt_client_stop(s_client);
+                s_connected.store(false, std::memory_order_release);
+                s_partialActive = false; // the client task is gone, so this is ours now
+                s_partial = NightMare::Message();
+                esp_mqtt_client_start(s_client);
+            });
+        }
+    }
+}
+
 void mqtt_stop(void)
 {
     if (s_client == NULL)
@@ -787,6 +925,12 @@ void mqtt_init(void)
         LOG_ERROR(TAG, "Failed to start publisher task");
         return;
     }
+    const esp_timer_create_args_t deadlineArgs = {.callback = recovery_deadline_cb, .name = "mqtt_recover"};
+    if (esp_timer_create(&deadlineArgs, &s_recoveryDeadline) != ESP_OK)
+        s_recoveryDeadline = NULL; // supervised without the deadline rather than not at all
+    if (xTaskCreate(supervisor_task, "MqttSupervisor", SUPERVISOR_STACK_SIZE, NULL, SUPERVISOR_PRIORITY, NULL) !=
+        pdPASS)
+        LOG_ERROR(TAG, "Failed to start the link supervisor");
     ESP_ERROR_CHECK(esp_mqtt_client_start(s_client));
     LOG_DEBUG(TAG, "Connecting to %s:%d", config.broker.address.hostname,
              config.broker.address.port);

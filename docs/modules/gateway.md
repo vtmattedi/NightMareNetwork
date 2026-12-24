@@ -90,6 +90,25 @@ address and, with `tls`, a valid clock, since the broker certificate's dates
 are checked. `uplink` is what devices read in the gateway announcement
 (`uplinks.remote_mqtt` / `uplinks.local_mqtt`).
 
+### MQTT link supervision
+
+esp-mqtt reconnects by itself, but a session can stay "connected" while the broker
+no longer answers: QoS1 publishes pile up unacked until the publish window is full
+and every later publish is dropped. A supervisor task (`MqttSupervisor`) watches the
+uplink from outside and escalates:
+
+```text
+unacked publishes, no PUBACK for 120 s   drop the session (esp-mqtt reconnects)
+offline with an IP for 5 min             stop and start the MQTT client
+offline with an IP for 15 min            reboot
+```
+
+Time without an IP address is not counted: that is the Wi-Fi layer's to recover. A
+recovery call that does not return within 60 s reboots the device. Every recovery
+logs the link, session, TCP and heap state first; the heap line (internal and PSRAM
+free, minimum free, largest block) is also logged every 5 minutes as
+`espMqtt: periodic: heap ...`.
+
 ## Features
 
 ```text
