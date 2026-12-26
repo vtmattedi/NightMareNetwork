@@ -309,7 +309,7 @@ MQTT link.
 Both carriers deliver binary payloads unchanged and neither needs a change: the MQTT client
 accepts messages up to 32 KB, and ESP-NOW fragments a message over up to 255 frames of 240
 bytes (about 61 KB), reassembling it in order. A chunk is `15 + chunk` bytes, plus the topic
-(ESP-NOW topics are at most 63 bytes, so the device name must stay short enough for
+(with older firmware ESP-NOW topics are at most 63 bytes, so the device name must stay short enough for
 `<device>/ota/data`). One lost fragment loses the whole chunk, which `need` then asks for
 again. Messages are published at the library's transport QoS (currently 0): the design does
 not rely on delivery, only on the receiver asking again.

@@ -4,6 +4,9 @@
 //
 //   sealed data = [ counter u32 ][ encrypted data ][ tag 16 ]
 //
+// The TCP link sends the same bytes (Network/Tcp/NmTcpCodec.h), with its own
+// code because its frames are larger; tests/host/tcp checks that they agree.
+//
 // The header stays readable and is authenticated. Its framing nibble says SEALED
 // and its length covers all of the above. No radio and no RTOS here.
 #include "Auth.h"

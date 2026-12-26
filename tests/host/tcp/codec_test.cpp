@@ -1,7 +1,8 @@
-// Host test of the TCP link codec against spec/links/tcp-vectors.json (turned
+// Host test of the TCP link codec against spec/links/session-vectors.json (turned
 // into TcpVectors.h by run.py). Needs mbedTLS; no device, no framework.
 #include <Network/Tcp/NmTcpCodec.h>
 #include "TcpVectors.h"
+#include <Network/EspNow/NightMareEspNow/Seal.h>
 #include <esp_random.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,7 +108,7 @@ static void testPayloads()
             Connect connect;
             CHECK(decodeConnect(data.data(), data.size(), true, connect));
             CHECK(connect.clientNonce == be64(VectorClientNonce));
-            CHECK(connect.capabilities == 0);
+            CHECK(connect.capabilities == NightMare::CAPABILITY_SEALED);
             CHECK(connect.nsTag == Auth::namespaceTag(VectorNamespace, strlen(VectorNamespace)));
             CHECK(same(connect.clientId, hex(VectorClientId)));
             Bytes built(connectSize(true));
@@ -135,12 +136,12 @@ static void testPayloads()
         else if (name == "CONNACK")
         {
             Bytes built(ConnAckSize);
-            encodeConnAck(0, 15000, built.data());
+            encodeConnAck(NightMare::CAPABILITY_SEALED, 15000, built.data());
             CHECK(built == data);
             uint16_t capabilities = 1;
             uint32_t heartbeat = 0;
             CHECK(decodeConnAck(data.data(), data.size(), capabilities, heartbeat));
-            CHECK(capabilities == 0 && heartbeat == 15000);
+            CHECK(capabilities == NightMare::CAPABILITY_SEALED && heartbeat == 15000);
         }
         else if (step.type == static_cast<int>(FrameType::MESSAGE) ||
                  step.type == static_cast<int>(FrameType::LAST_WILL))
@@ -187,7 +188,7 @@ static void testVectors()
             CHECK(built == wire);
             Bytes received = wire;
             CHECK(opener.open(received.data(), received.size(), Version, parsed) == Check::Ok);
-            CHECK(same(received.data() + DataOffset, data));
+            CHECK(same(received.data() + SealedDataOffset, data));
         }
         else
         {
@@ -198,6 +199,41 @@ static void testVectors()
         }
         CHECK(parsed.messageId == header.messageId && parsed.type == header.type && parsed.cid == header.cid &&
               parsed.dataLength == header.dataLength);
+    }
+}
+
+// ESP-NOW's code makes the same frames, bit for bit, and opens TCP's.
+static void testSameOnEspNow()
+{
+    using namespace NightMare;
+    SessionSecrets secrets;
+    derive(secrets);
+    CHECK(setActiveProtocolVersion(NM_PROTOCOL_VERSION_NS));
+    EspNowSeal::Sealer sealUp, sealDown;
+    EspNowSeal::Opener openUp, openDown;
+    sealUp.init(secrets.keyUp);
+    openUp.init(secrets.keyUp);
+    sealDown.init(secrets.keyDown);
+    openDown.init(secrets.keyDown);
+    for (const VectorStep &step : VectorSteps)
+    {
+        const Bytes data = hex(step.data);
+        const Bytes expected = hex(step.frame);
+        Frame frame;
+        CHECK(makeFrame(frame, static_cast<FrameType>(step.type), step.messageId, step.cid, data.data(), data.size()));
+        if (step.encrypted)
+            CHECK((step.up ? sealUp : sealDown).seal(frame));
+        CHECK(frameSize(frame) == expected.size() && memcmp(&frame, expected.data(), expected.size()) == 0);
+        CHECK(validateFrame(expected.data(), expected.size()) == FrameCheck::OK);
+        CHECK(same(hex(step.wire).data() + LengthSize, expected));
+        if (step.encrypted)
+        {
+            Frame opened;
+            CHECK(decodeFrame(opened, expected.data(), expected.size()) == FrameCheck::OK);
+            CHECK((step.up ? openUp : openDown).open(opened) && opened.header.length == data.size());
+            CHECK(Bytes(opened.data, opened.data + opened.header.length) == data);
+            CHECK(validateFrame(reinterpret_cast<const uint8_t *>(&opened), frameSize(opened)) == FrameCheck::OK);
+        }
     }
 }
 
@@ -270,7 +306,7 @@ static void testOversized()
     frame.resize(sealedFrameSize(MaxData));
     Header parsed;
     CHECK(open.open(frame.data(), frame.size(), Version, parsed) == Check::Ok);
-    CHECK(parsed.dataLength == MaxData && memcmp(frame.data() + DataOffset, data.data(), MaxData) == 0);
+    CHECK(parsed.dataLength == MaxData && memcmp(frame.data() + SealedDataOffset, data.data(), MaxData) == 0);
 
     // A message that would not fit.
     Bytes out(MaxData + 16);
@@ -376,7 +412,7 @@ static void testHeaderRules()
     CHECK(parseHeader(wire.data(), wire.size(), false, Version, header) == Check::Ok);
     CHECK(parseHeader(wire.data(), wire.size(), false, wireVersion(false), header) == Check::BadVersion);
     Bytes altered = wire;
-    altered[4] = 0x01; // ESP-NOW framing
+    altered[4] = 0x31; // says it is encrypted
     CHECK(parseHeader(altered.data(), altered.size(), false, Version, header) == Check::BadVersion);
     altered = wire;
     altered[8] = 1; // frameIndex
@@ -387,7 +423,9 @@ static void testHeaderRules()
     altered = wire;
     altered[10]++; // dataLength disagrees with length
     CHECK(parseHeader(altered.data(), altered.size(), false, Version, header) == Check::BadLength);
-    CHECK(wireVersion(false) == 0x20 && wireVersion(true) == 0x21);
+    altered = wire;
+    altered[4] = 0x21; // the link's own framing, before the shared session
+    CHECK(parseHeader(altered.data(), altered.size(), false, Version, header) == Check::BadVersion);
 
     CHECK(validPublishTopic("a/b", 3));
     CHECK(!validPublishTopic("", 0));
@@ -411,6 +449,7 @@ int main()
     testDerivation();
     testPayloads();
     testVectors();
+    testSameOnEspNow();
     testReader();
     testOversized();
     testTamperedAndTruncated();

@@ -119,7 +119,7 @@ pip install msgpack pyyaml
 python -m unittest discover -s tests
 ```
 
-They reproduce every vector in `spec/links/tcp-vectors.json`, run the client against the fake
+They reproduce every vector in `spec/links/session-vectors.json`, run the client against the fake
 gateway, check the test node against the files in `spec/`, and run `hardware_check.py` against the
 fake gateway. About a minute. Without `msgpack` and `pyyaml` the node tests are skipped.
 

@@ -26,6 +26,13 @@ the Nightmare Gateway. The wire definitions live in
 (Holmes) consumes them through its `nightmarenetwork` submodule, so a change
 here reaches both ends once the consumers are bumped.
 
+What a current board and gateway say to each other is the session every link
+shares, specified in [spec/links/session.md](../../spec/links/session.md); what the
+radio adds is in [spec/links/espnow.md](../../spec/links/espnow.md). Those two are the
+contract. This page explains the implementation, and is the reference for **older
+firmware**, whose sessions the radio encrypts. Where it says LMK, PMK, "encrypted peer"
+or SECURING, it speaks of those.
+
 Scope: connection, authentication, session identity and link encryption. What
 travels inside a session (topics, retained flag, last will) is unchanged, and
 `NightMare::Message` knows nothing about sessions.
@@ -49,8 +56,8 @@ travels inside a session (topics, retained flag, last will) is unchanged, and
 - ESP-NOW framing (`EspNowFrameVersion`): `V1 = 0` is the 250-byte ESP-NOW
   payload (240 data bytes per frame). `V2 = 1` is the 1470-byte payload. V2 is
   reserved as a capability only: nothing sends it and it is rejected on
-  receipt. `2` belongs to the TCP link. `SEALED = 3` is a V1-size frame whose
-  data we encrypted, see [sealed sessions](#sealed-sessions).
+  receipt. `2` was the TCP link's own framing and is not used again. `SEALED = 3` is
+  a session frame that we encrypted, on any link, see [sealed sessions](#sealed-sessions).
 - NM protocol: `0` is the legacy contract (empty namespace), `1` the namespaced
   handshake. The version byte of a v0 frame is `0x00`, of a v1 frame `0x01`.
   A node validates against its own version only (`activeProtocolVersion()`,
@@ -63,16 +70,16 @@ travels inside a session (topics, retained flag, last will) is unchanged, and
 |------:|-------------|-----------|-----|------|-----------|
 | 0  | BEACON      | gateway → broadcast | 0 | `[count][EspNowFrameVersion…][idLength][gatewayId][bootGeneration:8]` | no |
 | 1  | CONNECT     | client → broadcast  | 0 | v0: `ConnectPayload` (10). v1: `ConnectPayloadV1` (20) | no |
-| 2  | CHALLENGE   | gateway → client    | 0 | `ChallengePayload` (8) | no |
+| 2  | CHALLENGE   | gateway → client    | 0 | `ChallengePayload` (14); older firmware the nonce alone (8) | no |
 | 3  | AUTH        | client → gateway    | 0 | `AuthPayload` (16) | no |
-| 4  | CONNACK     | gateway → client    | new cid | `ConnAckPayload` (6) | no |
+| 4  | CONNACK     | gateway → client    | new cid | `ConnAckPayload` (6) | sealed; to older firmware no |
 | 5  | DISCONNECT  | client → gateway    | cid | — | yes |
-| 5  | DISCONNECT  | gateway → client    | cid | `GoodbyePayload` (11), [below](#goodbye-the-gateway-ends-a-session) | yes |
+| 5  | DISCONNECT  | gateway → client    | cid | `reason, retryAfterS` (3); to older firmware `GoodbyePayload` (11), [below](#goodbye-the-gateway-ends-a-session) | yes |
 | 6  | PING        | client → gateway    | cid | — | yes |
 | 7  | PONG        | gateway → client    | cid | — | yes |
 | 8  | SUBSCRIBE   | client → gateway    | cid | topic filter | yes |
 | 9  | UNSUBSCRIBE | client → gateway    | cid | topic filter | yes |
-| 10 | MESSAGE     | both                | cid | `[retained:1][reserved:1][topicLen:6][topic][payload]` | yes |
+| 10 | MESSAGE     | both                | cid | `[flags u8][topicLen u8][topic][payload]`; older firmware `[retained:1][reserved:1][topicLen:6][topic][payload]` | yes |
 | 11 | LAST_WILL   | client → gateway    | cid | same encoding as MESSAGE; topic length 0 clears the will | yes |
 | 12 | ACK         | gateway → client    | cid | — | yes |
 | 13 | ERROR       | gateway → client    | any | `[ErrorCode]` (1) | if a session key is installed |
@@ -93,8 +100,7 @@ echoes AUTH, PONG echoes PING, and ACK/ERROR echo the frame they answer.
   fragmented;
 - the cid rule for the type: handshake types carry `0`, CONNACK and session
   types carry a non-zero cid, and ERROR may carry either;
-- exact payload size for fixed-size types; DISCONNECT is either empty or
-  exactly a `GoodbyePayload`.
+- exact payload size for fixed-size types; DISCONNECT is empty, or 3 or 11 bytes.
 
 Anything else is dropped. The gateway answers a bad frame only when it comes
 from a MAC that holds a session.
@@ -128,43 +134,35 @@ session needs a peer only while something is being sent to it, so the number of
 sessions no longer depends on the radio. It also lets the receiver tell that a
 frame is genuine, which ESP-IDF does not report for the radio's encryption.
 
-**Agreeing.** The client sets `CAPABILITY_SEALED` (bit 2) in CONNECT. The gateway
-sets it in CONNACK if the session will be sealed.
+**Agreeing.** The client sets `CAPABILITY_SEALED` (bit 2) in CONNECT, and sends its id
+also without a namespace. The gateway answers with its own id in CHALLENGE, and sets the
+bit in CONNACK, which is the first sealed frame.
 
 | | Older gateway | Current gateway |
 |---|---|---|
 | **Older board** | radio encryption | radio encryption, unless `gateway:downlink:espnow:old_encryption` is false: then BUSY |
 | **Current board** | refused by the board, which leaves that gateway alone for 30 s | sealed |
 
-So update gateways before boards. A board never falls back: the capability is
-not authenticated, and falling back would let anyone nearby undo it.
+So update gateways before boards. A board knows an older gateway by its 8-byte CHALLENGE
+and never falls back: that frame is not authenticated, and falling back would let anyone
+nearby undo the encryption.
 
-**Keys**, new for every session, with the same `context` as the LMK:
+**In use at once.** Both ends have the keys when AUTH is sent. The gateway's session is
+CONNECTED once it has verified AUTH, and the board's once CONNACK has opened. There is no
+SECURING step; the board pings right away only to learn the round trip time.
 
-```
-up   = HMAC-SHA256(key, "NM-UP"   | context)   all 32 bytes, client to gateway
-down = HMAC-SHA256(key, "NM-DOWN" | context)   all 32 bytes, gateway to client
-```
+**Keys, frame and counter** are in the specification. The code is `NightMareEspNow/Seal.*`
+here and `Network/Tcp/NmTcpCodec.*` for TCP, whose frames are larger; `tests/host/tcp`
+checks that both make the same bytes.
 
-**Frame.** The header is sent readable, with framing `3` and a `length` that covers
-all of the data:
-
-```
-[ header 10 ][ counter u32 ][ encrypted data, at most 220 ][ tag 16 ]
-```
-
-- Nonce: the counter, little-endian, then 8 zero bytes. Additional data: the 10
-  header bytes exactly as sent. The counter starts at 1 in each direction.
-- The receiver takes each counter once, and up to 63 behind the newest. Anything
-  else, and any frame whose tag does not verify, is dropped without an answer.
-- Once open, the frame has to pass the same validation as any other.
-- Sealed: every frame that carries the session's cid, except CONNACK. The first
-  sealed PING and PONG prove both ends derived the same keys.
 - In a sealed session an unsealed frame does nothing, on either side. Only a
   BEACON still counts, for its boot generation. A spoofed CONNECT no longer
   pauses the session.
 - A fragment holds 220 bytes instead of 240, and so does a Last Will. A board
   whose offline status is longer leaves its will as just `address` and `online`.
+- Topics may have up to 192 bytes, root and namespace included, as on TCP. A message on
+  a longer topic than 63 bytes is not passed to boards with older firmware.
+- The goodbye needs no tag: that it opens proves who sent it.
 
 **Peers at the gateway.** Handshakes and sealed sessions share whatever the peer
 table has left; the least recently used gives way. Older boards keep an encrypted
@@ -400,6 +398,9 @@ gateway without a beacon generation, or a missed beacon, still recovers via
 `missedBeforeLost` unanswered PINGs as the fallback.
 
 ## Goodbye: the gateway ends a session
+
+The tag described here is only sent to, and checked by, older firmware. A sealed goodbye
+is the first 3 bytes.
 
 A gateway that is about to stop serving ESP-NOW on purpose tells every device
 first, so a device searches (or fails over to its other transport) at once

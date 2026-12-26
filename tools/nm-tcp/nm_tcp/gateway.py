@@ -192,9 +192,8 @@ class FakeGateway:
             return None
         client_nonce = connect.data[:8]
         client_id = connect.data[-6:]
-        if connect.data[10:-6] != tag:
-            refuse(p.AUTH_FAILED, connect.message_id)
-            return None
+        if connect.data[10:-6] != tag or not connect.data[8] & p.CAPABILITY_SEALED:
+            return None  # another namespace, or it cannot encrypt: no answer
         gateway_nonce = self._nonce_source(8)
         p.send_bytes(sock, p.encode_plain(p.Frame(
             p.CHALLENGE, connect.message_id, 0,
@@ -213,7 +212,6 @@ class FakeGateway:
         with self._lock:
             old = self._sessions.get(client_id)
             if old is None and len(self._sessions) >= self.max_sessions:
-                refuse(p.REJECTED, auth.message_id)
                 p.send_bytes(sock, p.encode_plain(p.Frame(
                     p.BUSY, auth.message_id, 0,
                     p.reason_data(p.SESSIONS_FULL, self.full_retry_after)), version))
@@ -238,7 +236,7 @@ class FakeGateway:
 
     def _run(self, session: _Session) -> bool:
         """Serves frames until the session ends. True if it ended with DISCONNECT."""
-        silence = 3 * self.heartbeat_ms / 1000
+        silence = p.SILENT_HEARTBEATS * self.heartbeat_ms / 1000
         while True:
             frame = p.read_frame(session.sock, session.version, session.up,
                                  time.monotonic() + silence)

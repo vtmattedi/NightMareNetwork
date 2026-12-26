@@ -21,6 +21,8 @@
 #include "esp_wifi.h"
 #include "esp_timer.h"
 #include <Core/Logs.h>
+#include <Core/TopicFilter.h>
+#include <Core/TopicNamespace.h>
 #include <Core/DeviceIdentity.h>
 #include <string.h>
 #include <string>
@@ -281,7 +283,7 @@ static bool sendRawFrame(const uint8_t *mac, const Frame &plain)
     {
         Device *device = s_devices.sessionByLink(MacAddress(mac));
         if (device != NULL && device->sealed() && frame.header.cid == device->cid() &&
-            (FrameType)frame.header.type != FrameType::CONNACK && !device->sealer().seal(frame))
+            !device->sealer().seal(frame))
             return false;
         if (!peerReady(MacAddress(mac)))
             return false;
@@ -362,7 +364,7 @@ bool espBroker_sendMessage(const Device *device, const NightMare::Message &messa
     if (device == NULL || !device->isConnected())
         return false;
 
-    const std::vector<uint8_t> raw = message.toRawData();
+    const std::vector<uint8_t> raw = message.toRawData(!device->sealed());
     if (raw.empty())
         return false;
 
@@ -480,8 +482,12 @@ static bool acceptConnect(const MacAddress &mac, const Frame &frame, MacAddress 
     }
     else
     {
-        NightMare::ConnectPayload connect;
-        memcpy(&connect, frame.data, sizeof(connect));
+        // Older firmware leaves its id out.
+        NightMare::ConnectPayloadV0Id connect{};
+        const bool withId = frame.header.length == sizeof(connect);
+        memcpy(&connect, frame.data, frame.header.length);
+        if (withId && memcmp(connect.clientMac, mac.bytes, MacAddress::Length) != 0)
+            return false;
         clientNonce = connect.clientNonce;
         capabilities = connect.capabilities;
     }
@@ -517,8 +523,11 @@ static void handleConnect(const MacAddress &mac, const Frame &frame)
         return;
 
     // The messageId echo is how the client pairs this with its CONNECT.
-    const NightMare::ChallengePayload challenge{gatewayNonce};
-    if (!sendTo(mac, FrameType::CHALLENGE, frame.header.messageId, 0, &challenge, sizeof(challenge)))
+    // Older firmware takes the nonce alone.
+    NightMare::ChallengePayload challenge{gatewayNonce, {}};
+    memcpy(challenge.gatewayMac, s_ownMac.bytes, MacAddress::Length);
+    if (!sendTo(mac, FrameType::CHALLENGE, frame.header.messageId, 0, &challenge,
+                sealed ? sizeof(challenge) : NightMare::OldChallengeSize))
     {
         s_devices.abandonHandshake(mac);
         return;
@@ -562,7 +571,9 @@ static void handleAuth(const MacAddress &mac, const Frame &frame)
         sendBusy(mac, frame.header.messageId, NightMare::LinkReason::SESSIONS_FULL, FULL_RETRY_AFTER_S);
     Device *device = keysOk ? s_devices.completeHandshake(mac, nowMs(), sealed, clientsElsewhere()) : NULL;
     if (device != NULL && sealed)
-        device->setSealKeys(down, up);
+        device->setSealKeys(down, up, NightMare::MaxTopicFilterLength -
+                                          NightMare::TopicNamespace::prefixLength(NightMare::TopicRoot(),
+                                                                                  NightMare::Namespace()));
     Auth::wipe(up, sizeof(up));
     Auth::wipe(down, sizeof(down));
     if (device == NULL)
@@ -575,13 +586,17 @@ static void handleAuth(const MacAddress &mac, const Frame &frame)
     device->setGoodbyeKey(byeKey);
     Auth::wipe(byeKey, sizeof(byeKey));
 
-    // CONNACK is the last plaintext frame, so it goes out before the peer is
-    // encrypted. The client's encrypted PING that follows finishes the session.
-    // A sealed session has no peer to encrypt: its keys are already in place.
+    // Sealed: CONNACK is the first frame under the new keys, and the session is
+    // in use from here, as on every link. Older firmware: CONNACK is the last
+    // plaintext frame, so it goes out before the peer is encrypted, and the
+    // client's encrypted PING that follows finishes the session.
     const NightMare::ConnAckPayload ack{sealed ? (uint16_t)NightMare::CAPABILITY_SEALED : (uint16_t)0, HEARTBEAT_MS};
     const bool sent = sendTo(mac, FrameType::CONNACK, frame.header.messageId, device->cid(), &ack, sizeof(ack));
     if (sent && sealed)
-        device->setState(SessionState::SECURING);
+    {
+        device->setState(SessionState::CONNECTED);
+        LOG(TAG, "client connected: %s cid=%u", device->label().c_str(), (unsigned)device->cid());
+    }
     else if (sent)
         s_devices.secureSession(*device, lmk);
     Auth::wipe(lmk, sizeof(lmk));
@@ -598,8 +613,8 @@ static void handleMessageFrame(Device *device, const Frame &frame)
     {
     case ReassemblyTable::Result::COMPLETE:
     {
-        NightMare::Message message = NightMare::Message::fromRawData(std::move(whole));
-        if (!message.topic.empty())
+        NightMare::Message message = NightMare::Message::fromRawData(std::move(whole), !device->sealed());
+        if (!message.topic.empty() && message.topic.size() <= device->maxTopic())
             espBroker_onMessage(device, std::move(message));
         break;
     }
@@ -656,7 +671,7 @@ static void handleSessionFrame(Device *device, const Frame &frame)
         else
         {
             const char *reason = filter.empty() ? "empty filter"
-                                 : filter.size() > NightMare::MaxTopicLength ? "filter too long"
+                                 : filter.size() > device->maxTopic() ? "filter too long"
                                                                            : "subscription table full";
             LOG_WARNING(TAG,
                      "%s rejected SUBSCRIBE request #%u cid=%u filter='%s' length=%u reason=%s "
@@ -689,16 +704,16 @@ static void handleSessionFrame(Device *device, const Frame &frame)
     {
         // A topic length of 0 removes the will: the device's presence moved to
         // another connection, so losing this session must not mark it offline.
-        if (frame.header.length >= 1 && (frame.data[0] & 0x3F) == 0)
+        if (device->sealed() ? frame.header.length >= 2 && frame.data[1] == 0
+                             : frame.header.length >= 1 && (frame.data[0] & 0x3F) == 0)
         {
             device->clearLastWill();
             reply(device, FrameType::ACK, frame.header.messageId);
             break;
         }
-        // Same [retained|topicLen][topic][payload] encoding as MESSAGE, just
-        // stored rather than routed: it only goes out once this device is
+        // Same encoding as MESSAGE, just stored rather than routed: it only goes out once this device is
         // presumed gone, see publishLastWill().
-        const NightMare::Message will = NightMare::Message::fromRawData(frame.data, frame.header.length);
+        const NightMare::Message will = NightMare::Message::fromRawData(frame.data, frame.header.length, !device->sealed());
         const bool ok = device->setLastWill(will);
         if (!ok)
             LOG_WARNING(TAG, "%s last will on '%s' rejected", device->clientMac().toString().c_str(), will.topic.c_str());
@@ -1004,6 +1019,8 @@ static void sendGoodbye(const Device &device, NightMare::LinkReason reason, uint
 {
     NightMare::GoodbyePayload goodbye{(uint8_t)reason, retryAfterS, {}};
     uint8_t tag[Auth::GoodbyeTagSize];
+    // A sealed frame proves where it comes from; older firmware needs the tag.
+    const size_t size = device.sealed() ? sizeof(NightMare::BusyPayload) : sizeof(goodbye);
     if (!device.hasGoodbyeKey() ||
         !Auth::goodbyeTag(device.goodbyeKey(), device.cid(), goodbye.reason, retryAfterS, tag))
         return;
@@ -1012,7 +1029,7 @@ static void sendGoodbye(const Device &device, NightMare::LinkReason reason, uint
     const uint16_t messageId = newMessageId();
     for (int attempt = 0; attempt < GOODBYE_SENDS; attempt++)
     {
-        if (sendTo(device.linkMac(), FrameType::DISCONNECT, messageId, device.cid(), &goodbye, sizeof(goodbye)) &&
+        if (sendTo(device.linkMac(), FrameType::DISCONNECT, messageId, device.cid(), &goodbye, size) &&
             s_sendOk.load(std::memory_order_relaxed))
             return;
     }

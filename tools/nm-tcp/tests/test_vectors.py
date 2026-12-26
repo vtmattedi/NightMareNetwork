@@ -1,4 +1,4 @@
-"""Every vector in spec/links/tcp-vectors.json, byte for byte."""
+"""Every vector in spec/links/session-vectors.json, byte for byte."""
 import json
 import socket
 import struct
@@ -10,7 +10,7 @@ from support import SPEC, Inbox, wait_until
 from nm_tcp import Client, FakeGateway, Will
 from nm_tcp import protocol as p
 
-V = json.loads((SPEC / "links" / "tcp-vectors.json").read_text(encoding="utf-8"))
+V = json.loads((SPEC / "links" / "session-vectors.json").read_text(encoding="utf-8"))
 KEY = V["key_ascii"].encode()
 NS = V["namespace"]
 CLIENT_ID = bytes.fromhex(V["client_id"])
@@ -35,6 +35,7 @@ DATA = {
     "PING": b"",
     "PONG": b"",
     "DISCONNECT": b"",
+    "GOODBYE": p.reason_data(p.RESTARTING, 3),
 }
 
 
@@ -62,7 +63,7 @@ class Frames(unittest.TestCase):
                 frame = p.Frame(step["type"], step["message_id"], step["cid"], data[step["name"]])
                 direction = step["direction"]
                 if step["encrypted"]:
-                    self.assertEqual(sealers[direction].seq, step["seq"])
+                    self.assertEqual(sealers[direction].counter, step["counter"])
                     wire = sealers[direction].seal(frame, version)
                 else:
                     wire = p.encode_plain(frame, version)
@@ -134,9 +135,10 @@ class LiveSession(unittest.TestCase):
         client.disconnect()
         wait_until(lambda: not gateway.sessions, what="the disconnect")
 
+        # Everything but the goodbye, which this gateway does not say here.
         for direction, recorded in tap.sent.items():
             with self.subTest(direction):
-                expected = "".join(s["wire"] for s in V["steps"] if s["direction"] == direction)
+                expected = "".join(s["wire"] for s in V["steps"] if s["direction"] == direction and s["name"] != "GOODBYE")
                 wait_until(lambda: len(recorded) >= len(expected) // 2, what="all bytes")
                 self.assertEqual(bytes(recorded).hex(), expected)
 

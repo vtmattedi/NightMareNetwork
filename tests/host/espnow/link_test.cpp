@@ -47,6 +47,11 @@ const std::string &Namespace()
     static const std::string ns = "home";
     return ns;
 }
+const std::string &TopicRoot()
+{
+    static const std::string root = "nm";
+    return root;
+}
 }
 
 static const uint8_t ClientMac[6] = {0x02, 0, 0, 0, 0, 0x01};
@@ -356,8 +361,12 @@ static void testFrames()
     CHECK(received(busy, 5, 3) == FrameCheck::BAD_CID); // BUSY has no session
     CHECK(received(busy, 0, 2) == FrameCheck::BAD_PAYLOAD);
     CHECK(received(bye, 5, 0) == FrameCheck::OK);  // the device's
-    CHECK(received(bye, 5, 11) == FrameCheck::OK); // the gateway's
-    CHECK(received(bye, 5, 3) == FrameCheck::BAD_PAYLOAD);
+    CHECK(received(bye, 5, 3) == FrameCheck::OK);  // the gateway's
+    CHECK(received(bye, 5, 11) == FrameCheck::OK); // the gateway's, to older firmware
+    CHECK(received(bye, 5, 4) == FrameCheck::BAD_PAYLOAD);
+    CHECK(received(static_cast<uint8_t>(FrameType::CHALLENGE), 0, 14) == FrameCheck::OK);
+    CHECK(received(static_cast<uint8_t>(FrameType::CHALLENGE), 0, 8) == FrameCheck::OK);
+    CHECK(received(static_cast<uint8_t>(FrameType::CHALLENGE), 0, 9) == FrameCheck::BAD_PAYLOAD);
     CHECK(received(bye, 0, 11) == FrameCheck::BAD_CID);
     // A type from the future is told apart from a broken frame, and dropped.
     CHECK(received(16, 0, 3) == FrameCheck::UNKNOWN_TYPE);
@@ -440,7 +449,7 @@ static void testGoodbye()
     CHECK(s_published.size() == 1); // once
 
     const Packet *goodbye = lastFromGateway(FrameType::DISCONNECT);
-    CHECK(goodbye != nullptr && goodbye->bytes.size() == FrameHeaderSize + sizeof(GoodbyePayload) + EspNowSeal::Overhead);
+    CHECK(goodbye != nullptr && goodbye->bytes.size() == FrameHeaderSize + sizeof(BusyPayload) + EspNowSeal::Overhead);
     const std::vector<uint8_t> captured = goodbye != nullptr ? goodbye->bytes : std::vector<uint8_t>();
     // The client leaves at once: no heartbeat has to be missed.
     deliverAir();
@@ -568,8 +577,9 @@ struct FakeDevice
         Frame answer{};
         if (!last(FrameType::CHALLENGE, answer))
             return false;
-        ChallengePayload challenge;
-        memcpy(&challenge, answer.data, sizeof(challenge));
+        CHECK(answer.header.length == (sealed ? sizeof(ChallengePayload) : OldChallengeSize));
+        ChallengePayload challenge{};
+        memcpy(&challenge, answer.data, answer.header.length);
         EspNowAuth::HandshakeContext context{};
         EspNowAuth::setNamespace(context, "home", 4);
         memcpy(context.clientMac, mac, 6);
@@ -579,16 +589,16 @@ struct FakeDevice
         AuthPayload auth{};
         CHECK(EspNowAuth::authProof(Key, sizeof(Key) - 1, context, auth.proof));
         send(build(FrameType::AUTH, 101, 0, auth));
+        uint8_t up[32], down[32];
+        CHECK(EspNowSeal::deriveKeys(Key, sizeof(Key) - 1, context, up, down));
+        sealer.init(up);
+        opener.init(down);
         if (!last(FrameType::CONNACK, answer))
             return false;
         ConnAckPayload ack;
         memcpy(&ack, answer.data, sizeof(ack));
         CHECK(((ack.capabilities & CAPABILITY_SEALED) != 0) == sealed);
         cid = answer.header.cid;
-        uint8_t up[32], down[32];
-        CHECK(EspNowSeal::deriveKeys(Key, sizeof(Key) - 1, context, up, down));
-        sealer.init(up);
-        opener.init(down);
         send(buildEmpty(FrameType::PING, 102, cid));
         return last(FrameType::PONG, answer) && answer.header.messageId == 102;
     }
@@ -602,7 +612,8 @@ struct FakeDevice
     }
     Frame message(uint16_t id, const std::string &topic, const std::string &payload)
     {
-        const std::string raw = std::string(1, static_cast<char>(topic.size())) + topic + payload;
+        const std::string raw = (sealed ? std::string(1, 0) : std::string()) +
+                                std::string(1, static_cast<char>(topic.size())) + topic + payload;
         Frame frame{};
         CHECK(makeFrame(frame, FrameType::MESSAGE, id, cid, raw.data(), raw.size()));
         return frame;
@@ -714,7 +725,7 @@ static void testSessionsFull()
     {
         Frame frame{};
         if (device->last(FrameType::MESSAGE, frame) &&
-            memcmp(frame.data + 1, "sherlock/resource/led:power/statetrue", 37) == 0)
+            memcmp(frame.data + (device->sealed ? 2 : 1), "sherlock/resource/led:power/statetrue", 37) == 0)
             ++heard;
     }
     CHECK(heard == devices.size());
@@ -807,6 +818,20 @@ static void testSealedSession()
     run(200);
     CHECK(contains(s_published, "sherlock/x="));
 
+    // Topics as long as on TCP. The old limit was 63.
+    const std::string deep = "sherlock/" + std::string(170, 'd');
+    s_published.clear();
+    CHECK(Client::publish(deep.c_str(), reinterpret_cast<const uint8_t *>("1"), 1, true));
+    CHECK(Client::subscribe(("adler/" + std::string(170, 'e')).c_str()));
+    run(200);
+    CHECK(contains(s_published, deep + "=1"));
+    // With nm/home/ in front, 192 bytes at most: the gateway drops the rest.
+    s_published.clear();
+    CHECK(Client::publish(std::string(185, 'f').c_str(), nullptr, 0, false));
+    CHECK(Client::publish(std::string(184, 'g').c_str(), nullptr, 0, false));
+    run(200);
+    CHECK(s_published.size() == 1 && contains(s_published, std::string(184, 'g') + "="));
+
     // A long message takes several frames, and arrives whole.
     std::string whole(5000, 'y');
     s_published.clear();
@@ -838,10 +863,32 @@ static void testOldAndNew()
     }
     CHECK(Client::state() == Client::State::AUTHENTICATING);
     s_air.clear();
-    const ConnAckPayload old{0, 15000};
-    injectToClient(GatewayMac, build(FrameType::CONNACK, Client::hs.authId, 9, old));
+    // A readable CONNACK does nothing, nor does one under another key.
+    const ConnAckPayload old{CAPABILITY_SEALED, 15000};
+    Frame forged = build(FrameType::CONNACK, Client::hs.authId, 9, old);
+    injectToClient(GatewayMac, forged);
+    EspNowSeal::Sealer other;
+    const uint8_t wrong[32] = {1};
+    other.init(wrong);
+    CHECK(other.seal(forged));
+    injectToClient(GatewayMac, forged);
+    CHECK(Client::state() == Client::State::AUTHENTICATING && Client::sessionId() == 0);
+    // Older gateways are known by their CHALLENGE.
+    Client::enterSearching();
+    Client::hs.deadlineUs = 0;
+    runClient();
+    s_air.clear();
+    Frame oldChallenge{};
+    const uint64_t nonce = 5;
+    CHECK(makeFrame(oldChallenge, FrameType::CHALLENGE, Client::hs.connectId, 0, &nonce, sizeof(nonce)));
+    injectToClient(GatewayMac, oldChallenge);
     CHECK(Client::state() == Client::State::SEARCHING && Client::sessionId() == 0);
     CHECK(Client::gatewayBackoff.blocked(GatewayMac, s_nowUs));
+    // One that names another address than it came from is not taken.
+    Client::gatewayBackoff.clear();
+    ChallengePayload lying{5, {9, 9, 9, 9, 9, 9}};
+    injectToClient(GatewayMac, build(FrameType::CHALLENGE, Client::hs.connectId, 0, lying));
+    CHECK(Client::state() != Client::State::AUTHENTICATING);
     Client::gatewayBackoff.clear();
 
     // Once told to, the gateway refuses old boards, and only those.
@@ -939,8 +986,8 @@ static void testGatewayUplink()
     CHECK(contains(s_delivered, "ESP-NM-GATEWAY/console/in=PING"));
 
     // Limits.
-    CHECK(!uplink.publish(text(std::string(64, 't'), "x")));
-    CHECK(uplink.publish(text(std::string(63, 't'), "x")));
+    CHECK(!uplink.publish(text(std::string(193, 't'), "x")));
+    CHECK(uplink.publish(text(std::string(183, 't'), "x")));
     for (int i = 1; i < NM_GATEWAY_ESPNOW_UPLINK_QUEUE; ++i)
         CHECK(uplink.publish(text("burst", "x")));
     CHECK(!uplink.publish(text("burst", "x"))); // full: refused, not blocked

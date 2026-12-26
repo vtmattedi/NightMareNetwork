@@ -48,6 +48,7 @@ namespace NightMare
         // ordinary one that exists only while something is sent. Older firmware
         // leaves it to the radio, with sessionKey_ in an encrypted peer.
         bool sealed_ = false;
+        size_t maxTopic_ = MaxTopicLength; // older firmware: a 6-bit length
         EspNowSeal::Sealer sealer_;
         EspNowSeal::Opener opener_;
         bool suspended_ = false;
@@ -86,13 +87,16 @@ namespace NightMare
         bool hasSessionKey() const { return hasSessionKey_; }
         void forgetSessionKey(); // the goodbye key goes with it
 
-        void setSealKeys(const uint8_t *down, const uint8_t *up)
+        // `maxTopic`: longest topic without root and namespace.
+        void setSealKeys(const uint8_t *down, const uint8_t *up, size_t maxTopic)
         {
             sealed_ = true;
+            maxTopic_ = maxTopic;
             sealer_.init(down);
             opener_.init(up);
         }
         bool sealed() const { return sealed_; }
+        size_t maxTopic() const { return maxTopic_; }
         EspNowSeal::Sealer &sealer() { return sealer_; }
         EspNowSeal::Opener &opener() { return opener_; }
 

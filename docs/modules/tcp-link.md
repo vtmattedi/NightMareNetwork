@@ -11,9 +11,11 @@ A node on the IP network can connect to the [Gateway](gateway.md) over TCP and
 get what an ESP-NOW child gets: publish, subscribe, retained replay and a Last
 Will, encrypted both ways with the namespace's network key.
 
-The wire contract is in the specification, [`spec/links/tcp.md`](../../spec/links/tcp.md),
-with test bytes in `spec/links/tcp-vectors.json`. This page covers the gateway's
-implementation. The library has no TCP client yet.
+It carries the same session as ESP-NOW, specified in
+[`spec/links/session.md`](../../spec/links/session.md) with test bytes in
+`spec/links/session-vectors.json`; [`spec/links/tcp.md`](../../spec/links/tcp.md) is what TCP
+adds. This page covers the gateway's implementation. The board's side is in
+[Network](network.md#tcp-link-to-a-gateway).
 
 ## Turning it on
 
@@ -57,7 +59,7 @@ With too few, new connections are refused until a socket frees up.
 ```text
 NM_GATEWAY_TCP                      the TCP ingress                       default 0
 NM_GATEWAY_TCP_PORT                 listening port                        default 7411
-NM_GATEWAY_TCP_HEARTBEAT_MS         told to nodes; silent for 3 = gone    default 15000
+NM_GATEWAY_TCP_HEARTBEAT_MS         told to nodes; silent for 4 = gone    default 15000
 NM_GATEWAY_TCP_SEND_QUEUE           bytes waiting per session, PSRAM      default 262144
 NM_GATEWAY_TCP_SEND_QUEUE_INTERNAL  the same on a board without PSRAM     default 24576
 NM_GATEWAY_TCP_POLL_MS              own task's sleep with connections     default 10
@@ -71,8 +73,8 @@ A TCP session is routed exactly like an ESP-NOW session:
   and goes to the MQTT broker. The broker does not send it back: the gateway
   subscribes with MQTT 5 `no_local`.
 - Retained messages are kept in the gateway's vault. The vault accepts topics up
-  to 192 bytes when TCP is compiled in; a topic over 63 bytes is not replayed or
-  forwarded to ESP-NOW children, whose frames cannot carry it.
+  to 192 bytes. One over 63 bytes is not replayed or forwarded to ESP-NOW
+  children with older firmware, whose frames cannot carry it.
 - A message from the broker that does not fit one frame (topic and payload over
   8190 bytes together) is not sent to TCP subscribers.
 - A retained `<name>/status` from the broker is ignored while a session speaks
@@ -92,7 +94,7 @@ A TCP session is routed exactly like an ESP-NOW session:
 and a restart close it cleanly: the Last Wills are published, every session gets
 a DISCONNECT with the reason and how long to stay away, and the port closes. A
 connection that cannot be served (no free session, or the link closing during
-its handshake) gets ERROR `REJECTED` followed by BUSY. The wire format is in
+its handshake) gets BUSY. The wire format is in
 [spec/links/tcp.md](../../spec/links/tcp.md). ESP-NOW has its own switch and is
 not affected.
 
@@ -100,11 +102,11 @@ not affected.
 
 | | |
 | --- | --- |
-| Sessions | 8; a ninth node gets ERROR `REJECTED`, then BUSY (retry after 30 s) |
+| Sessions | 8; a ninth node gets BUSY (retry after 30 s) |
 | Unauthenticated connections | 4; one more closes the oldest, preferring one that sent nothing |
 | Handshake | 5 s, frames of at most 64 bytes |
 | Subscriptions per session | 128 |
-| Silence | 45 s (3 heartbeats), then the Last Will |
+| Silence | 60 s (4 heartbeats), then the Last Will |
 | A subscriber that stops reading | dropped when its send queue is full, with its Last Will |
 
 The server runs on the gateway tick and never blocks: sockets are non-blocking,
@@ -123,7 +125,7 @@ ones already connected.
 
 ```text
 src/Network/Tcp/NmTcpCodec      framing, header checks, key derivation, AES-256-GCM
-                                (mbedTLS only; a future client uses it too)
+                                (mbedTLS only; the board's client uses it too)
 src/Gateway/Tcp/TcpServer       sockets, sessions, subscriptions, wills
 src/Gateway/Tcp/tcpIngress      the server bound to the ESP32 and the gateway core
 src/Gateway/GatewayIngress.h    what the core needs from a link that has children

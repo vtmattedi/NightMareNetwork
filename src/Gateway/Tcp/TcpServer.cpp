@@ -316,7 +316,6 @@ bool Server::sendReason(Session &session, FrameType type, uint16_t messageId, Li
 
 void Server::refuse(Session &session, uint16_t messageId, LinkReason reason, uint16_t retryAfterS)
 {
-    sendError(session, messageId, ErrorCode::REJECTED);
     sendReason(session, FrameType::BUSY, messageId, reason, retryAfterS);
 }
 
@@ -340,7 +339,7 @@ bool Server::sendMessage(Session &session, const Message &message, bool retained
     header.type = FrameType::MESSAGE;
     header.cid = session.cid;
     header.dataLength = static_cast<uint16_t>(length);
-    uint8_t *data = frame + DataOffset;
+    uint8_t *data = frame + SealedDataOffset;
     if (!encodeMessage(retained, message.topic.data(), message.topic.size(), message.payload.data(),
                        message.payload.size(), data, length) ||
         !session.down.seal(header, version(), data, frame, size))
@@ -425,9 +424,9 @@ void Server::expire()
             if (now - session->openedAtMs >= HandshakeTimeoutMs)
                 end(*session, "did not authenticate in time", false);
         }
-        else if (now - session->lastSeenMs >= 3ull * config_.heartbeatMs)
+        else if (now - session->lastSeenMs >= 4ull * config_.heartbeatMs)
         {
-            end(*session, "silent for 3 heartbeats", true);
+            end(*session, "silent for 4 heartbeats", true);
         }
     }
 }
@@ -660,11 +659,17 @@ void Server::handleHandshake(Session &session)
             end(session, "expected CONNECT", false);
             return;
         }
+        // No answer, as over the radio: the client sees the connection close.
         if (namespaced && connect.nsTag != nsTag_)
         {
             LOG(TAG, "client refused: %s from %s is in another namespace", clientIdText(connect.clientId).c_str(),
                 session.ip.c_str());
-            sendError(session, header.messageId, ErrorCode::AUTH_FAILED);
+            end(session, "another namespace", false);
+            return;
+        }
+        if ((connect.capabilities & CAPABILITY_SEALED) == 0)
+        {
+            end(session, "client cannot encrypt", false);
             return;
         }
         Auth::setNamespace(session.context, nsId_, config_.nsIdLength);
@@ -756,7 +761,7 @@ void Server::authenticate(Session &session, uint16_t messageId)
     Auth::wipe(&session.context, sizeof(session.context));
 
     uint8_t ack[ConnAckSize];
-    encodeConnAck(0, config_.heartbeatMs, ack);
+    encodeConnAck(CAPABILITY_SEALED, config_.heartbeatMs, ack);
     sendFrame(session, FrameType::CONNACK, messageId, ack, sizeof(ack));
     session.reader.attach(session.sessionBuffer, SessionBufferSize);
     LOG(TAG, "client connected: %s from %s cid=%u", clientIdText(session.clientId).c_str(), session.ip.c_str(),
@@ -781,7 +786,7 @@ void Server::handleSession(Session &session)
         return;
     }
 
-    const uint8_t *data = session.reader.frame() + DataOffset;
+    const uint8_t *data = session.reader.frame() + SealedDataOffset;
     switch (header.type)
     {
     case FrameType::PING:

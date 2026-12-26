@@ -165,7 +165,7 @@ The full protocol, the size and timing rules and the state document are in
 `ota/data` is the only binary payload the framework consumes: the router passes the raw bytes
 (length included) to the service and the message does not reach the application handler.
 `crc32` is the zlib CRC-32 of `bytes`. Chunk sizes are 2048 bytes for an ESP-NOW child and
-4096 on a direct MQTT link; the topic must stay within 63 bytes for ESP-NOW.
+4096 on a direct MQTT link; the topic must stay within 63 bytes for ESP-NOW boards with older firmware.
 
 ## Resource topics
 

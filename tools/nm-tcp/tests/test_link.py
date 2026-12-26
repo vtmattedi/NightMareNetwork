@@ -40,7 +40,7 @@ class Handshake(LinkCase):
         self.assertFalse(self.gateway.sessions)
 
     def test_wrong_namespace(self):
-        with self.assertRaises(AuthError):
+        with self.assertRaises(ConnectionClosed):
             self.client(namespace="away")
 
     def test_empty_namespace_uses_the_other_version_byte(self):
@@ -340,24 +340,6 @@ class Goodbye(LinkCase):
     def test_a_busy_without_authentication_is_only_a_bounded_delay(self):
         self.assertEqual(p.BusyError(p.SESSIONS_FULL, 65535).retry_after, p.MAX_BUSY_WAIT)
 
-    def test_rejected_without_busy_is_still_rejected(self):
-        """A gateway that does not know BUSY sends ERROR and closes."""
-        server = socket.create_server(("127.0.0.1", 0))
-        self.addCleanup(server.close)
-
-        def old():
-            sock, _ = server.accept()
-            version = p.version_byte(NAMESPACE)
-            p.read_frame(sock, version, deadline=time.monotonic() + 3)
-            sock.sendall(p.encode_plain(p.Frame(p.ERROR, 1, 0, bytes([p.REJECTED])), version))
-            sock.close()
-
-        threading.Thread(target=old, daemon=True).start()
-        with self.assertRaises(GatewayError) as caught:
-            Client("127.0.0.1", KEY, NAMESPACE, server.getsockname()[1], reconnect=False).connect()
-        self.assertEqual(caught.exception.code, p.REJECTED)
-        self.assertNotIsInstance(caught.exception, BusyError)
-
 
 class SubscriptionLimit(LinkCase):
     def test_client_stops_at_128(self):
@@ -446,8 +428,8 @@ class BadInput(LinkCase):
 
     def test_undecryptable_frame_gets_no_reply(self):
         link = self.link()
-        head = p.HEADER.pack(3, 0x21, p.PING, link.cid, 0, 1, 0)
-        link.sock.sendall(struct.pack("<H", 26) + head + bytes(16))
+        head = p.HEADER.pack(3, 0x31, p.PING, link.cid, 0, 1, 20)
+        link.sock.sendall(struct.pack("<H", 30) + head + struct.pack("<I", 1) + bytes(16))
         self.assertEqual(closed(link.sock), b"")
 
     def test_replayed_frame_gets_no_reply(self):
@@ -467,8 +449,8 @@ class BadInput(LinkCase):
 
     def test_oversized_data_length(self):
         link = self.link()
-        head = p.HEADER.pack(3, 0x21, p.MESSAGE, link.cid, 0, 1, 8193)
-        link.sock.sendall(struct.pack("<H", 10 + 8193 + 16) + head)
+        head = p.HEADER.pack(3, 0x31, p.MESSAGE, link.cid, 0, 1, 8193 + 20)
+        link.sock.sendall(struct.pack("<H", 10 + 8193 + 20) + head)
         self.assertEqual(closed(link.sock), b"")
 
     def test_gateway_still_serves_afterwards(self):

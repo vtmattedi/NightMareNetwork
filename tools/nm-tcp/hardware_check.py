@@ -199,27 +199,23 @@ def check_wrong_key(run: Run) -> str:
     finally:
         sock.close()
     check_wrong_namespace(run)
-    return "wrong key and wrong nsTag each got ERROR AUTH_FAILED, then closed"
+    return "a wrong key got ERROR AUTH_FAILED, another namespace got no answer"
 
 
 def check_wrong_namespace(run: Run) -> None:
-    """The right key with another namespace's nsTag. The refusal may follow CONNECT or AUTH."""
+    """The right key with another namespace's nsTag: the gateway closes without a word."""
     if not run.namespace:
         return
-    version = p.version_byte(run.namespace)
-    client_id, nonce = test_id(), os.urandom(8)
     tag = bytes(b ^ 0xFF for b in p.ns_tag(run.namespace))
     sock = run.raw()
     try:
-        sock.sendall(p.encode_plain(p.Frame(p.CONNECT, 1, 0, nonce + bytes(2) + tag + client_id), version))
-        answer = p.read_frame(sock, version, deadline=time.monotonic() + 5)
-        if answer.type == p.CHALLENGE:
-            secrets = p.derive(run.key, run.namespace, client_id, answer.data[8:], nonce, answer.data[:8])
-            sock.sendall(p.encode_plain(p.Frame(p.AUTH, 2, 0, secrets.proof), version))
-            answer = p.read_frame(sock, version, deadline=time.monotonic() + 5)
-        require(answer.type == p.ERROR and answer.data == bytes([p.AUTH_FAILED]),
-                f"wrong nsTag: expected ERROR AUTH_FAILED, got type {answer.type}")
-        wait_closed(sock, CLOSE_WITHIN)
+        connect = os.urandom(8) + struct.pack("<H", p.CAPABILITY_SEALED) + tag + test_id()
+        sock.sendall(p.encode_plain(p.Frame(p.CONNECT, 1, 0, connect), p.version_byte(run.namespace)))
+        try:
+            answer = p.read_frame(sock, p.version_byte(run.namespace), deadline=time.monotonic() + 5)
+        except p.ConnectionClosed:
+            return
+        raise Failed(f"wrong nsTag: expected no answer, got type {answer.type}")
     finally:
         sock.close()
 

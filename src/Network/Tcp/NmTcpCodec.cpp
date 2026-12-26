@@ -59,17 +59,23 @@ uint64_t get64(const uint8_t *in)
     return value;
 }
 
-// The length field and the header; also GCM's additional data.
-void putFrameStart(const Header &header, uint8_t version, size_t length, uint8_t *out)
+uint8_t versionByte(uint8_t protocol, bool sealed)
 {
-    put16(out, static_cast<uint16_t>(length));
+    return makeVersion(static_cast<uint8_t>(sealed ? EspNowFrameVersion::SEALED : EspNowFrameVersion::V1), protocol);
+}
+
+// The length field and the header. The header is also GCM's additional data.
+void putFrameStart(const Header &header, uint8_t version, bool sealed, uint8_t *out)
+{
+    const size_t follows = header.dataLength + (sealed ? SealSize : 0);
+    put16(out, static_cast<uint16_t>(HeaderSize + follows));
     put16(out + 2, header.messageId);
-    out[4] = version;
+    out[4] = versionByte(version, sealed);
     out[5] = static_cast<uint8_t>(header.type);
     put16(out + 6, header.cid);
     out[8] = 0; // frameIndex
     out[9] = 1; // totalFrames
-    put16(out + 10, header.dataLength);
+    put16(out + 10, static_cast<uint16_t>(follows));
 }
 
 constexpr size_t NonceSize = 12;
@@ -93,35 +99,6 @@ void makeNonce(uint64_t sequence, uint8_t nonce[NonceSize])
     memset(nonce, 0, NonceSize);
     put64(nonce, sequence);
 }
-
-// HMAC-SHA256(key, label | [len(ns) ns] | clientId | gatewayId | clientNonce | gatewayNonce)
-bool deriveKey(const char *label, const uint8_t *key, size_t keyLength, const Auth::HandshakeContext &context,
-               uint8_t out[KeySize])
-{
-    uint8_t message[16 + 1 + Auth::MaxNamespaceLength + 2 * Auth::MacSize + 2 * 8];
-    size_t used = strlen(label);
-    if (used > 16 || context.nsIdLength > Auth::MaxNamespaceLength)
-        return false;
-    memcpy(message, label, used);
-    if (context.nsIdLength > 0)
-    {
-        message[used++] = context.nsIdLength;
-        memcpy(message + used, context.nsId, context.nsIdLength);
-        used += context.nsIdLength;
-    }
-    memcpy(message + used, context.clientMac, Auth::MacSize);
-    used += Auth::MacSize;
-    memcpy(message + used, context.gatewayMac, Auth::MacSize);
-    used += Auth::MacSize;
-    put64(message + used, context.clientNonce);
-    used += 8;
-    put64(message + used, context.gatewayNonce);
-    used += 8;
-
-    const bool ok = Crypto::hmacSha256(key, keyLength, message, used, out);
-    Auth::wipe(message, sizeof(message));
-    return ok;
-}
 }
 
 const char *checkName(Check check)
@@ -141,7 +118,7 @@ const char *checkName(Check check)
 
 Check checkLength(size_t length, bool sealed)
 {
-    const size_t minimum = sealed ? HeaderSize + TagSize : HeaderSize;
+    const size_t minimum = sealed ? HeaderSize + SealSize : HeaderSize;
     const size_t maximum = sealed ? MaxSessionLength : MaxHandshakeLength;
     return length >= minimum && length <= maximum ? Check::Ok : Check::BadLength;
 }
@@ -153,13 +130,13 @@ Check parseHeader(const uint8_t *frame, size_t size, bool sealed, uint8_t versio
     const size_t length = get16(frame);
     if (checkLength(length, sealed) != Check::Ok || size != LengthSize + length)
         return Check::BadLength;
-    if (frame[4] != version)
+    if (frame[4] != versionByte(version, sealed))
         return Check::BadVersion;
     if (frame[8] != 0 || frame[9] != 1)
         return Check::Fragmented;
-    const size_t dataLength = get16(frame + 10);
-    if (dataLength > MaxData || length != HeaderSize + dataLength + (sealed ? TagSize : 0))
+    if (length != HeaderSize + get16(frame + 10))
         return Check::BadLength;
+    const size_t dataLength = get16(frame + 10) - (sealed ? SealSize : 0);
     out.messageId = get16(frame + 2);
     out.type = static_cast<FrameType>(frame[5]);
     out.cid = get16(frame + 6);
@@ -171,7 +148,7 @@ bool encodePlain(const Header &header, uint8_t version, const uint8_t *data, uin
 {
     if (header.dataLength > MaxData || outSize < plainFrameSize(header.dataLength))
         return false;
-    putFrameStart(header, version, HeaderSize + header.dataLength, out);
+    putFrameStart(header, version, false, out);
     if (header.dataLength != 0)
         memmove(out + DataOffset, data, header.dataLength);
     return true;
@@ -222,7 +199,7 @@ void Cipher::clear()
     mbedtls_gcm_free(gcm(context_)); // zeroizes the context
     mbedtls_gcm_init(gcm(context_));
 #endif
-    sequence_ = 0;
+    sequence_ = 1;
     ready_ = false;
 }
 
@@ -231,20 +208,21 @@ bool Cipher::seal(const Header &header, uint8_t version, const uint8_t *data, ui
     if (!ready_ || sequence_ >= SequenceLimit || header.dataLength > MaxData ||
         outSize < sealedFrameSize(header.dataLength))
         return false;
-    putFrameStart(header, version, HeaderSize + header.dataLength + TagSize, out);
+    putFrameStart(header, version, true, out);
+    put32(out + DataOffset, static_cast<uint32_t>(sequence_));
     uint8_t nonce[NonceSize];
     makeNonce(sequence_, nonce);
-    uint8_t *body = out + DataOffset;
+    uint8_t *body = out + SealedDataOffset;
 #if NM_CRYPTO_PSA
     size_t written = 0;
-    if (psa_aead_encrypt(keyId(context_), SealAlgorithm, nonce, sizeof(nonce), out, DataOffset,
+    if (psa_aead_encrypt(keyId(context_), SealAlgorithm, nonce, sizeof(nonce), out + LengthSize, HeaderSize,
                          header.dataLength != 0 ? data : body, header.dataLength, body,
                          header.dataLength + TagSize, &written) != PSA_SUCCESS ||
         written != header.dataLength + TagSize)
         return false;
 #else
     // mbedTLS wants valid pointers even for an empty payload.
-    if (mbedtls_gcm_crypt_and_tag(gcm(context_), MBEDTLS_GCM_ENCRYPT, header.dataLength, nonce, sizeof(nonce), out, DataOffset,
+    if (mbedtls_gcm_crypt_and_tag(gcm(context_), MBEDTLS_GCM_ENCRYPT, header.dataLength, nonce, sizeof(nonce), out + LengthSize, HeaderSize,
                                   header.dataLength != 0 ? data : body, body, TagSize, body + header.dataLength) != 0)
         return false;
 #endif
@@ -261,17 +239,19 @@ Check Cipher::open(uint8_t *frame, size_t size, uint8_t version, Header &header)
         return check;
     if (sequence_ >= SequenceLimit)
         return Check::Exhausted;
+    if (get32(frame + DataOffset) != sequence_)
+        return Check::Forged;
     uint8_t nonce[NonceSize];
     makeNonce(sequence_, nonce);
-    uint8_t *body = frame + DataOffset;
+    uint8_t *body = frame + SealedDataOffset;
 #if NM_CRYPTO_PSA
     size_t written = 0;
-    if (psa_aead_decrypt(keyId(context_), SealAlgorithm, nonce, sizeof(nonce), frame, DataOffset, body,
+    if (psa_aead_decrypt(keyId(context_), SealAlgorithm, nonce, sizeof(nonce), frame + LengthSize, HeaderSize, body,
                          header.dataLength + TagSize, body, header.dataLength, &written) != PSA_SUCCESS ||
         written != header.dataLength)
         return Check::Forged;
 #else
-    if (mbedtls_gcm_auth_decrypt(gcm(context_), header.dataLength, nonce, sizeof(nonce), frame, DataOffset,
+    if (mbedtls_gcm_auth_decrypt(gcm(context_), header.dataLength, nonce, sizeof(nonce), frame + LengthSize, HeaderSize,
                                  body + header.dataLength, TagSize, body, body) != 0)
         return Check::Forged;
 #endif
@@ -367,10 +347,9 @@ bool deriveSecrets(const uint8_t *key, size_t keyLength, const Auth::HandshakeCo
 {
     if (key == nullptr || keyLength < Auth::MinPskLength || keyLength > Auth::MaxPskLength)
         return false;
-    // The proof is ESP-NOW's, label and all.
     return Auth::authProof(key, keyLength, context, out.proof) &&
-           deriveKey("NM-TCP-UP", key, keyLength, context, out.keyUp) &&
-           deriveKey("NM-TCP-DOWN", key, keyLength, context, out.keyDown);
+           Auth::sealKey(key, keyLength, context, true, out.keyUp) &&
+           Auth::sealKey(key, keyLength, context, false, out.keyDown);
 }
 
 bool decodeMessage(const uint8_t *data, size_t length, MessageView &out)

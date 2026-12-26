@@ -33,7 +33,7 @@ namespace NightMare
 
     bool Device::subscribeTo(const std::string &topic)
     {
-        if (topic.empty() || topic.size() > MaxTopicLength)
+        if (topic.empty() || topic.size() > maxTopic_)
             return false;
 
         for (const std::string &filter : subscriptions)
@@ -133,7 +133,7 @@ namespace NightMare
 
     bool Device::setLastWill(const Message &message)
     {
-        if (!isValidPublishTopic(message.topic))
+        if (!isValidPublishTopic(message.topic, maxTopic_))
             return false;
         lastWill = message;
         return true;

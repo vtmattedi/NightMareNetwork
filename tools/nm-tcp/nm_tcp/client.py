@@ -100,9 +100,13 @@ def handshake(host: str, port: int, key: bytes, namespace: str, client_id: bytes
         p.send_bytes(sock, p.encode_plain(
             p.Frame(p.CONNECT, 1, 0, p.connect_data(nonce, namespace, client_id)), version))
 
-        challenge = p.read_frame(sock, version, deadline=deadline)
-        if challenge.type == p.ERROR and challenge.data:
-            raise _refusal(sock, version, challenge.data[0], deadline)
+        try:
+            challenge = p.read_frame(sock, version, deadline=deadline)
+        except p.ConnectionClosed:
+            raise p.ConnectionClosed("the gateway closed the connection without an answer: "
+                                     "another namespace, or it is restarting") from None
+        if challenge.cid == 0:
+            _check_refusal(challenge)
         if challenge.type != p.CHALLENGE or challenge.cid != 0 or len(challenge.data) != 14:
             raise p.ProtocolError("expected CHALLENGE")
         gateway_nonce, gateway_id = challenge.data[:8], challenge.data[8:]
@@ -113,7 +117,9 @@ def handshake(host: str, port: int, key: bytes, namespace: str, client_id: bytes
         ack = _read_connack(sock, version, down, deadline)
         if ack.type != p.CONNACK or ack.cid == 0 or len(ack.data) != 6:
             raise p.ProtocolError("expected CONNACK")
-        _, heartbeat_ms = struct.unpack("<HI", ack.data)
+        capabilities, heartbeat_ms = struct.unpack("<HI", ack.data)
+        if not capabilities & p.CAPABILITY_SEALED:
+            raise p.ProtocolError("the gateway did not agree to encrypt")
         return Handshake(sock, version, ack.cid, gateway_id, heartbeat_ms,
                          p.Cipher(secrets.key_up), down, next_message_id=3)
     except BaseException:
@@ -125,35 +131,30 @@ def _error(code: int) -> p.GatewayError:
     return p.AuthError() if code == p.AUTH_FAILED else p.GatewayError(code)
 
 
-def _refusal(sock: socket.socket, version: int, code: int, deadline: float) -> p.GatewayError:
-    """What an ERROR in the handshake means. A BUSY may follow REJECTED."""
-    if code == p.REJECTED:
-        try:
-            frame = p.read_frame(sock, version, deadline=min(deadline, time.monotonic() + 1.0))
-            if frame.type == p.BUSY:
-                return p.BusyError(*p.parse_reason(frame.data))
-        except p.LinkError:
-            pass  # an older gateway just closes
-    return _error(code)
+def _check_refusal(frame: p.Frame) -> None:
+    """Raises if a frame of the handshake is an ERROR or BUSY."""
+    if frame.type == p.ERROR and len(frame.data) == 1:
+        raise _error(frame.data[0])
+    if frame.type == p.BUSY:
+        raise p.BusyError(*p.parse_reason(frame.data))
 
 
 def _read_connack(sock: socket.socket, version: int, down: p.Cipher, deadline: float) -> p.Frame:
-    """The answer to AUTH is an encrypted CONNACK or an unencrypted ERROR."""
-    prefix = p.read_exact(sock, 2, deadline)
-    length = struct.unpack("<H", prefix)[0]
+    """The answer to AUTH is an encrypted CONNACK, or an unencrypted ERROR or BUSY."""
+    length = struct.unpack("<H", p.read_exact(sock, 2, deadline))[0]
     if not p.HEADER_SIZE <= length <= p.MAX_HANDSHAKE_LENGTH:
         raise p.ProtocolError(f"frame length {length} is not allowed here")
     rest = p.read_exact(sock, length, deadline)
     head, body = rest[:p.HEADER_SIZE], rest[p.HEADER_SIZE:]
     message_id, got_version, kind, cid, index, total, size = p.HEADER.unpack(head)
-    if got_version != version or index != 0 or total != 1:
+    if index != 0 or total != 1 or size != len(body):
         raise p.ProtocolError("bad header in the answer to AUTH")
-    if kind == p.ERROR and cid == 0 and size == len(body) == 1:
-        raise _refusal(sock, version, body[0], deadline)
-    if len(body) != size + p.TAG_SIZE:
-        raise p.ProtocolError("length does not match dataLength")
+    if got_version == p.PLAIN | version and cid == 0:
+        _check_refusal(p.Frame(kind, message_id, cid, body))
+    if got_version != p.SEALED | version:
+        raise p.ProtocolError("expected CONNACK")
     try:
-        data = down.open(prefix + head, body)
+        data = down.open(head, body)
     except p.ProtocolError:
         raise p.AuthError("CONNACK did not decrypt: the gateway does not hold this key") from None
     return p.Frame(kind, message_id, cid, data)

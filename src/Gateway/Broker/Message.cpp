@@ -10,15 +10,21 @@ namespace NightMare
 {
     namespace
     {
-        constexpr uint8_t RetainedFlag = 0x80;
-        constexpr uint8_t TopicLengthMask = 0x3F;
         // The vault serves every link, so it takes the longest topic any of
-        // them carries. A replay over ESP-NOW skips what does not fit there.
-#if NM_GATEWAY_TCP
-        constexpr size_t MaxRetainedTopicLength = MaxTopicFilterLength; // 192, TCP's
-#else
-        constexpr size_t MaxRetainedTopicLength = MaxTopicLength;
-#endif
+        // them carries. A replay to older firmware skips what does not fit.
+        constexpr size_t MaxRetainedTopicLength = MaxTopicFilterLength;
+
+        // Where the topic starts, its length and the flag. False: malformed.
+        bool readStart(const uint8_t *data, size_t length, bool oldLayout, size_t &start, size_t &topicLength,
+                       bool &retained)
+        {
+            start = oldLayout ? 1 : 2;
+            if (data == nullptr || length < start)
+                return false;
+            topicLength = oldLayout ? data[0] & 0x3F : data[1];
+            retained = (data[0] & (oldLayout ? 0x80 : 0x01)) != 0;
+            return topicLength != 0 && length >= start + topicLength;
+        }
     }
 
     Message Message::fromTopicAndPayload(const std::string &topic, const std::vector<uint8_t> &payload, bool persistent, Direction direction)
@@ -31,49 +37,51 @@ namespace NightMare
         return message;
     }
 
-    Message Message::fromRawData(const uint8_t *data, size_t length)
+    Message Message::fromRawData(const uint8_t *data, size_t length, bool oldLayout)
     {
         Message message;
-        if (data == nullptr || length < 1)
+        size_t start = 0;
+        size_t topicLength = 0;
+        bool retained = false;
+        if (!readStart(data, length, oldLayout, start, topicLength, retained))
             return message;
-
-        const size_t topicLength = data[0] & TopicLengthMask;
-        if (topicLength == 0 || length < 1 + topicLength)
-            return message;
-
         message.direction = Direction::LOCAL_TO_REMOTE;
-        message.persistent = (data[0] & RetainedFlag) != 0;
-        message.topic.assign(reinterpret_cast<const char *>(data + 1), topicLength);
-        message.payload.assign(data + 1 + topicLength, data + length);
+        message.persistent = retained;
+        message.topic.assign(reinterpret_cast<const char *>(data + start), topicLength);
+        message.payload.assign(data + start + topicLength, data + length);
         return message;
     }
 
-    Message Message::fromRawData(std::vector<uint8_t> &&raw)
+    Message Message::fromRawData(std::vector<uint8_t> &&raw, bool oldLayout)
     {
         Message message;
-        if (raw.empty())
+        size_t start = 0;
+        size_t topicLength = 0;
+        bool retained = false;
+        if (!readStart(raw.data(), raw.size(), oldLayout, start, topicLength, retained))
             return message;
-
-        const size_t topicLength = raw[0] & TopicLengthMask;
-        if (topicLength == 0 || raw.size() < 1 + topicLength)
-            return message;
-
         message.direction = Direction::LOCAL_TO_REMOTE;
-        message.persistent = (raw[0] & RetainedFlag) != 0;
-        message.topic.assign(reinterpret_cast<const char *>(raw.data() + 1), topicLength);
-        raw.erase(raw.begin(), raw.begin() + 1 + topicLength);
+        message.persistent = retained;
+        message.topic.assign(reinterpret_cast<const char *>(raw.data() + start), topicLength);
+        raw.erase(raw.begin(), raw.begin() + start + topicLength);
         message.payload = std::move(raw);
         return message;
     }
 
-    std::vector<uint8_t> Message::toRawData() const
+    std::vector<uint8_t> Message::toRawData(bool oldLayout) const
     {
         std::vector<uint8_t> raw;
-        if (!isValidPublishTopic(topic))
+        if (!isValidPublishTopic(topic, oldLayout ? MaxTopicLength : MaxTopicFilterLength))
             return raw;
 
-        raw.reserve(1 + topic.size() + payload.size());
-        raw.push_back(static_cast<uint8_t>((persistent ? RetainedFlag : 0) | (topic.size() & TopicLengthMask)));
+        raw.reserve(2 + topic.size() + payload.size());
+        if (oldLayout)
+            raw.push_back(static_cast<uint8_t>((persistent ? 0x80 : 0) | topic.size()));
+        else
+        {
+            raw.push_back(persistent ? 1 : 0);
+            raw.push_back(static_cast<uint8_t>(topic.size()));
+        }
         raw.insert(raw.end(), topic.begin(), topic.end());
         raw.insert(raw.end(), payload.begin(), payload.end());
         return raw;

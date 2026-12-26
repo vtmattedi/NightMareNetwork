@@ -3,7 +3,7 @@
 
     python3 server_test.py <path to the server_main binary>
 
-The client here is written from spec/links/tcp.md, not from the C++ codec.
+The client here is written from spec/links/session.md and tcp.md, not from the C++ codec.
 Needs the `cryptography` package.
 """
 import hashlib
@@ -35,13 +35,19 @@ class Closed(Exception):
 
 class Refused(Exception):
     def __init__(self, code, busy=None):
-        super().__init__("ERROR %d" % code)
+        super().__init__("ERROR %s" % code)
         self.code = code
-        self.busy = busy  # (reason, retry after) of a BUSY that followed
+        self.busy = busy  # (reason, retry after); the code is then None
 
 
-def header(kind, message_id, cid, size, version=0x21):
+def header(kind, message_id, cid, size, version=0x01):
     return struct.pack("<HBBHBBH", message_id, version, kind, cid, 0, 1, size)
+
+
+def parse_busy(body, message_id):
+    echoed, version, kind, cid, _, _, size = struct.unpack("<HBBHBBH", body[:10])
+    assert (version >> 4, kind, cid, size, echoed) == (0, BUSY, 0, 3, message_id), body
+    return struct.unpack("<BH", body[10:])
 
 
 class Raw:
@@ -66,14 +72,9 @@ class Raw:
         return prefix, self.read(struct.unpack("<H", prefix)[0], timeout)
 
     def busy(self, message_id):
-        """The BUSY that may follow ERROR REJECTED in the handshake, or None."""
-        try:
-            _, body = self.frame(2)
-        except Closed:
-            return None
-        echoed, _, kind, cid, _, _, size = struct.unpack("<HBBHBBH", body[:10])
-        assert (kind, cid, size, echoed) == (BUSY, 0, 3, message_id), body
-        return struct.unpack("<BH", body[10:])
+        """The next frame, which must be a BUSY."""
+        _, body = self.frame(2)
+        return parse_busy(body, message_id)
 
     def write(self, data):
         try:
@@ -100,17 +101,17 @@ class Raw:
 
 
 class Node(Raw):
-    def __init__(self, port, client_id=None, key=KEY, namespace=NAMESPACE):
+    def __init__(self, port, client_id=None, key=KEY, namespace=NAMESPACE, capabilities=4):
         super().__init__(port)
         self.client_id = client_id or os.urandom(6)
-        self.version = 0x21 if namespace else 0x20
-        self.sent = self.received = 0
+        self.version = 1 if namespace else 0  # NM protocol; encrypted frames add 0x30
+        self.sent = self.received = 1
         self.next_id = 0
         self.cid = 0
         self.inbox = []
         nonce = os.urandom(8)
         tag = hashlib.sha256(namespace).digest()[:4] if namespace else b""
-        message_id = self.plain(CONNECT, nonce + struct.pack("<H", 0) + tag + self.client_id)
+        message_id = self.plain(CONNECT, nonce + struct.pack("<H", capabilities) + tag + self.client_id)
         kind, echoed, _, data = self.read_plain()
         assert echoed == message_id
         if kind == ERROR:
@@ -124,20 +125,22 @@ class Node(Raw):
         def digest(label):
             return hmac.new(key, label + context, hashlib.sha256).digest()
 
-        self.up = AESGCM(digest(b"NM-TCP-UP"))
-        self.down = AESGCM(digest(b"NM-TCP-DOWN"))
+        self.up = AESGCM(digest(b"NM-UP"))
+        self.down = AESGCM(digest(b"NM-DOWN"))
         message_id = self.plain(AUTH, digest(b"NM-AUTH")[:16])
-        prefix, body = self.frame()
-        if body[3] == ERROR and len(body) == 11:  # unencrypted before CONNACK
+        _, body = self.frame()
+        if body[2] >> 4 == 0:  # not encrypted: refused
             assert struct.unpack("<H", body[:2])[0] == message_id and body[4:6] == bytes(2)
-            busy = self.busy(message_id)
             assert self.closed_within(2)
-            raise Refused(body[10], busy)
-        kind, echoed, cid, data = self.open(prefix, body)
+            if body[3] == BUSY:
+                raise Refused(None, parse_busy(body, message_id))
+            assert body[3] == ERROR and len(body) == 11, body
+            raise Refused(body[10])
+        kind, echoed, cid, data = self.open(body)
         assert kind == CONNACK and echoed == message_id and cid != 0
         self.cid = cid
         capabilities, self.heartbeat_ms = struct.unpack("<HI", data)
-        assert capabilities == 0
+        assert capabilities == 4
 
     def plain(self, kind, data):
         self.next_id += 1
@@ -153,26 +156,26 @@ class Node(Raw):
 
     def seal(self, kind, data, cid=None):
         self.next_id += 1
-        head = header(kind, self.next_id, self.cid if cid is None else cid, len(data), self.version)
-        prefix = struct.pack("<H", len(head) + len(data) + 16)
-        nonce = struct.pack("<Q", self.sent) + bytes(4)
+        counter = struct.pack("<I", self.sent)
         self.sent += 1
-        return prefix + head + self.up.encrypt(nonce, data, prefix + head)
+        head = header(kind, self.next_id, self.cid if cid is None else cid, 4 + len(data) + 16, 0x30 | self.version)
+        body = head + counter + self.up.encrypt(counter + bytes(8), data, head)
+        return struct.pack("<H", len(body)) + body
 
     def send(self, kind, data=b"", cid=None):
         self.write(self.seal(kind, data, cid))
         return self.next_id
 
-    def open(self, prefix, body):
-        head, boxed = body[:10], body[10:]
+    def open(self, body):
+        head, counter, boxed = body[:10], body[10:14], body[14:]
         message_id, version, kind, cid, index, total, size = struct.unpack("<HBBHBBH", head)
-        assert version == self.version and (index, total) == (0, 1) and size == len(boxed) - 16
-        nonce = struct.pack("<Q", self.received) + bytes(4)
+        assert version == 0x30 | self.version and (index, total) == (0, 1) and size == len(body) - 10
+        assert counter == struct.pack("<I", self.received)
         self.received += 1
-        return kind, message_id, cid, self.down.decrypt(nonce, boxed, prefix + head)
+        return kind, message_id, cid, self.down.decrypt(counter + bytes(8), boxed, head)
 
     def next_frame(self, timeout=5.0):
-        kind, message_id, cid, data = self.open(*self.frame(timeout))
+        kind, message_id, cid, data = self.open(self.frame(timeout)[1])
         assert cid == self.cid
         return kind, message_id, data
 
@@ -267,7 +270,13 @@ def test_wrong_key(port):
 
 
 def test_wrong_namespace_and_version(port):
-    refused(AUTH_FAILED, lambda: Node(port, namespace=b"other"))
+    # Another namespace, or a node that cannot encrypt, gets no answer at all.
+    for options in ({"namespace": b"other"}, {"capabilities": 0}):
+        try:
+            Node(port, **options)
+            raise AssertionError("not refused")
+        except Closed:
+            pass
     # No namespace means protocol 0: the version byte is wrong, so no reply.
     try:
         Node(port, namespace=b"")
@@ -414,7 +423,7 @@ def test_heartbeat_timeout(port):
         time.sleep(0.5)
     took = time.time() - started
     assert got == ("t7", b"gone", False), got
-    assert 4.0 < took < 6.5, took  # 3 x 1500 ms
+    assert 5.5 < took < 8, took  # 4 x 1500 ms
     assert a.closed_within(1)
     watcher.disconnect()
     a.close()
@@ -423,7 +432,7 @@ def test_heartbeat_timeout(port):
 def test_handshake_deadline(port):
     idle = Raw(port)
     half = Raw(port)
-    body = header(CONNECT, 1, 0, 20) + bytes(8) + bytes(2) + hashlib.sha256(NAMESPACE).digest()[:4] + bytes(6)
+    body = header(CONNECT, 1, 0, 20) + bytes(8) + struct.pack("<H", 4) + hashlib.sha256(NAMESPACE).digest()[:4] + bytes(6)
     half.write(struct.pack("<H", len(body)) + body)
     half.frame()
     started = time.time()
@@ -483,9 +492,9 @@ def test_session_garbage(port):
 
     broken(tampered)
     broken(replayed)
-    broken(lambda node: struct.pack("<H", 8219) + bytes(40))
+    broken(lambda node: struct.pack("<H", 8223) + bytes(40))
     broken(lambda node: struct.pack("<H", 0xFFFF))
-    broken(lambda node: struct.pack("<H", 26) + header(PING, 1, node.cid, 0) + bytes(16))
+    broken(lambda node: struct.pack("<H", 30) + header(PING, 1, node.cid, 20, 0x31) + struct.pack("<I", 2) + bytes(16))
     watcher.ping()
     watcher.disconnect()
 
@@ -554,7 +563,7 @@ def test_session_limit(port):
         Node(port)
         raise AssertionError("a ninth session")
     except Refused as error:
-        assert error.code == REJECTED and error.busy == (SESSIONS_FULL, 30), (error.code, error.busy)
+        assert error.code is None and error.busy == (SESSIONS_FULL, 30), (error.code, error.busy)
     for node in nodes:
         node.ping()
     # A node reconnecting needs no free slot.
@@ -634,7 +643,7 @@ def goodbye_test(port, server):
     silent = Node(port)  # no will
     # A connection still in the handshake.
     pending = Raw(port)
-    body = header(CONNECT, 7, 0, 20) + bytes(8) + bytes(2) + hashlib.sha256(NAMESPACE).digest()[:4] + bytes(6)
+    body = header(CONNECT, 7, 0, 20) + bytes(8) + struct.pack("<H", 4) + hashlib.sha256(NAMESPACE).digest()[:4] + bytes(6)
     pending.write(struct.pack("<H", len(body)) + body)
     pending.frame()
     started = time.time()
@@ -648,8 +657,6 @@ def goodbye_test(port, server):
         assert (kind, data) == (DISCONNECT, goodbye), (kind, data)
         assert each.closed_within(2)
         each.close()
-    _, error = pending.frame()
-    assert error[3] == ERROR and error[10] == REJECTED, error
     assert pending.busy(0) == (DOWNLINK_OFF, 10)
     assert pending.closed_within(2)
     pending.close()

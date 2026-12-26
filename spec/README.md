@@ -1,6 +1,6 @@
 # NightMare Network specification 1.2
 
-What a node has to do to be part of the network, in a form any language can implement. Version 1.0 described what the C++ library did; 1.1 adds identity, hosted nodes, types and the TCP link; 1.2 adds bridges, sleeping nodes, info, telemetry, the console, configs and time. A reader still understands older nodes, but a node claims 1.2 only when it follows every rule.
+What a node has to do to be part of the network, in a form any language can implement. Version 1.0 described what the C++ library did; 1.1 adds identity, hosted nodes, types and the TCP link; 1.2 adds bridges, sleeping nodes, info, telemetry, the console, configs, time, gateways, the ESP-NOW link, jobs and updates. A reader still understands older nodes, but a node claims 1.2 only when it follows every rule for the parts it has. Links, gateways, using others, jobs and updates are parts a node may not have; the rest is for every node.
 
 It has three layers: **Types** (what a thing is), **Core** (what a node publishes and how it behaves) and **Links** (how messages travel).
 
@@ -9,7 +9,10 @@ It has three layers: **Types** (what a thing is), **Core** (what a node publishe
 | [nmnw.yaml](nmnw.yaml) | Data: topics, limits, enums, value types, document layouts |
 | [rules.yaml](rules.yaml) | Behaviour, as numbered rules |
 | [types.yaml](types.yaml) | Types: what a light, a vacuum or an air conditioner must offer |
-| [links/tcp.md](links/tcp.md) | The encrypted TCP link, with test vectors |
+| [links/session.md](links/session.md) | The session every link to a gateway carries, with test vectors |
+| [links/espnow.md](links/espnow.md) | The ESP-NOW link |
+| [links/tcp.md](links/tcp.md) | The TCP link |
+| [implementations/cpp.md](implementations/cpp.md) | What the C++ library has beyond the specification |
 | [cases/](cases/) | Examples every implementation must pass |
 | [check.py](check.py) | Checks the spec is consistent with itself (`python spec/check.py`) |
 
@@ -23,9 +26,11 @@ No generator or case runner exists yet.
 
 ## Scope
 
-The spec covers presence (status), identity, the resource manifest, values (state, set), actions (invoke), events, types, the TCP link, bridges, sleeping nodes, device info, system telemetry, the console, configs and time.
+The spec covers what goes over the network: presence, identity, the manifests, values, actions, events, types, links, gateways, bridges, sleeping nodes, info, telemetry, the console, configs, time, jobs and updates.
 
-Not covered yet: jobs, network telemetry, the hardware document, the consume manifest, gateway documents, OTA and the [ESP-NOW link](../docs/modules/espnow-protocol.md). For these the [docs](../docs/) and the C++ remain the reference.
+Two formats are still only described in the docs: the signed [update manifest](../docs/architecture/ota.md#manifest), and the wire bytes of ESP-NOW with older firmware.
+
+What only the C++ library has, such as `REBOOT` and `NETWORK`, is in [implementations/cpp.md](implementations/cpp.md). An implementation documents its own additions the same way.
 
 ## Arguments
 

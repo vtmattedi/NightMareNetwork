@@ -18,14 +18,16 @@ namespace NightMare
         std::vector<uint8_t> payload;
         bool persistent = false;
         static Message fromTopicAndPayload(const std::string &topic, const std::vector<uint8_t> &payload, bool persistent = false, Direction direction = Direction::LOCAL_TO_REMOTE);
-        // NightMare Over ESP-NOW. After getting all the frames, this function will reconstruct the message from the raw data from the final bufffer.
-        // [Retained - 1 bit] [Reserved - 1 bit] [Topic Length - 6 bits] [Topic - variable length] [Payload - variable length]
+        // The data of MESSAGE and LAST_WILL, on every link (spec/links/session.md):
+        //     [ flags u8, bit 0 = retained ][ topic length u8 ][ topic ][ payload ]
+        // `oldLayout` is what ESP-NOW firmware from before sealed sessions uses:
+        //     [ retained: bit 7, topic length: bits 0-5 ][ topic ][ payload ]
         // An empty topic in the result means the buffer was malformed.
-        static Message fromRawData(const uint8_t *data, size_t length);
+        static Message fromRawData(const uint8_t *data, size_t length, bool oldLayout);
         // Consumes a reassembly buffer without copying its potentially large payload.
-        static Message fromRawData(std::vector<uint8_t> &&raw);
-        // Encodes into the layout described above. Empty if the topic can't be encoded.
-        std::vector<uint8_t> toRawData() const;
+        static Message fromRawData(std::vector<uint8_t> &&raw, bool oldLayout);
+        // Empty if the topic can't be encoded.
+        std::vector<uint8_t> toRawData(bool oldLayout) const;
     };
     // A retained message plus the bookkeeping the web UI shows for it.
     struct RetainedEntry

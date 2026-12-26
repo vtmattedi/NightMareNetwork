@@ -72,14 +72,11 @@ namespace NightMare
         }
 
         // -1: variable length.
+        // CONNECT, CHALLENGE and DISCONNECT are checked by the caller.
         int fixedPayloadSize(FrameType type)
         {
             switch (type)
             {
-            case FrameType::CONNECT:
-                return s_protocolVersion == NM_PROTOCOL_VERSION_NS ? sizeof(ConnectPayloadV1)
-                                                                   : sizeof(ConnectPayload);
-            case FrameType::CHALLENGE: return sizeof(ChallengePayload);
             case FrameType::AUTH: return sizeof(AuthPayload);
             case FrameType::CONNACK: return sizeof(ConnAckPayload);
             case FrameType::BUSY: return sizeof(BusyPayload);
@@ -198,13 +195,22 @@ namespace NightMare
         if (sealed)
         {
             // Counter and tag. Sizes are checked again once it is open.
-            const bool session = rule != CidRule::ZERO && type != FrameType::CONNACK && header.cid != 0;
+            const bool session = rule != CidRule::ZERO && header.cid != 0;
             return !session ? FrameCheck::BAD_CID
                             : header.length < 20 ? FrameCheck::BAD_PAYLOAD : FrameCheck::OK;
         }
 
-        // A client's DISCONNECT is empty; a gateway's carries GoodbyePayload.
-        if (type == FrameType::DISCONNECT && header.length != 0 && header.length != sizeof(GoodbyePayload))
+        // A client's DISCONNECT is empty; a gateway's says why.
+        if (type == FrameType::DISCONNECT && header.length != 0 && header.length != sizeof(BusyPayload) &&
+            header.length != sizeof(GoodbyePayload))
+            return FrameCheck::BAD_PAYLOAD;
+        if (type == FrameType::CHALLENGE && header.length != sizeof(ChallengePayload) &&
+            header.length != OldChallengeSize)
+            return FrameCheck::BAD_PAYLOAD;
+        if (type == FrameType::CONNECT &&
+            !(s_protocolVersion == NM_PROTOCOL_VERSION_NS
+                  ? header.length == sizeof(ConnectPayloadV1)
+                  : header.length == sizeof(ConnectPayload) || header.length == sizeof(ConnectPayloadV0Id)))
             return FrameCheck::BAD_PAYLOAD;
 
         const int fixed = fixedPayloadSize(type);

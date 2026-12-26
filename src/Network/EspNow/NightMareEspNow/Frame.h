@@ -2,10 +2,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// NightMare ESP-NOW wire contract. This file is shared byte for byte by the
-// gateway and the NightMareNetwork client (the gateway consumes this very file
-// through its nightmarenetwork submodule); the full contract (handshake,
-// sessions, encryption) is in docs/modules/espnow-protocol.md.
+// The session every link to a gateway carries (spec/links/session.md): header,
+// frame types, login payloads. ESP-NOW sends one frame per packet; TCP puts a
+// length in front of each. This file is shared by the gateway and its clients.
 //
 // Every multi-byte field is little-endian (both ends are ESP32s and the structs
 // are packed, so the wire is simply the in-memory layout).
@@ -21,14 +20,14 @@ namespace NightMare
     constexpr uint8_t NM_PROTOCOL_VERSION = 0;
     constexpr uint8_t NM_PROTOCOL_VERSION_NS = 1;
 
-    // High nibble of FrameHeader::version: the ESP-NOW payload limit the frame
-    // was built for. Not the NM protocol revision.
+    // High nibble of FrameHeader::version. V1 is a readable frame: the login,
+    // beacons and, over the radio only, a session with older firmware.
     enum class EspNowFrameVersion : uint8_t
     {
         V1 = 0, // 250-byte ESP-NOW payload
         V2 = 1, // 1470-byte ESP-NOW payload -- capability only, not sent or accepted yet
-        // 2 is taken by the TCP link.
-        SEALED = 3, // V1 size, session data encrypted by us: see Seal.h
+        // 2 was the TCP link's own framing. Not used again.
+        SEALED = 3, // a session frame, encrypted by us: see Seal.h
     };
 
     constexpr uint8_t makeVersion(uint8_t espNowVersion, uint8_t nmVersion)
@@ -135,6 +134,15 @@ namespace NightMare
         uint16_t capabilities;
     } __attribute__((packed));
     static_assert(sizeof(ConnectPayload) == 10, "protocol 0 CONNECT must stay 10 bytes");
+    // What a client that seals sends without a namespace: its id as well, so
+    // that a CONNECT reads the same on every link.
+    struct ConnectPayloadV0Id
+    {
+        uint64_t clientNonce;
+        uint16_t capabilities;
+        uint8_t clientMac[6];
+    } __attribute__((packed));
+    static_assert(sizeof(ConnectPayloadV0Id) == 16, "protocol 0 CONNECT with an id must stay 16 bytes");
 
     // NM protocol 1: the v0 fields, then the namespace hint and the client MAC.
     // nsTag is first4(SHA-256(nsId)); its wire bytes are the digest bytes (the
@@ -152,10 +160,15 @@ namespace NightMare
     static_assert(offsetof(ConnectPayloadV1, nsTag) == 10 && offsetof(ConnectPayloadV1, clientMac) == 14,
                   "protocol 1 CONNECT layout: nonce 0, caps 8, nsTag 10, clientMac 14");
 
-    struct ChallengePayload // gateway -> client, cid 0, messageId echoes the CONNECT
+    // gateway -> client, cid 0, messageId echoes the CONNECT. Older firmware
+    // gets, and sends, the nonce alone.
+    struct ChallengePayload
     {
         uint64_t gatewayNonce;
+        uint8_t gatewayMac[6];
     } __attribute__((packed));
+    static_assert(sizeof(ChallengePayload) == 14, "CHALLENGE must stay 14 bytes");
+    constexpr size_t OldChallengeSize = 8;
 
     constexpr size_t AuthProofSize = 16;
     struct AuthPayload // client -> gateway, cid 0
@@ -191,11 +204,10 @@ namespace NightMare
     static_assert(sizeof(BusyPayload) == 3, "BUSY must stay 3 bytes");
 
     constexpr size_t GoodbyeTagSize = 8;
-    // DISCONNECT from the gateway, header.cid = the session it ends. A
-    // DISCONNECT from a client has no data. The tag (EspNowAuth::goodbyeTag)
-    // proves it comes from the gateway of this session: the receive callback
-    // cannot tell whether a frame arrived encrypted, so a client acts on a
-    // DISCONNECT only when the tag verifies.
+    // DISCONNECT from the gateway, header.cid = the session it ends, carries what
+    // BUSY does. A DISCONNECT from a client has no data. Older firmware gets this
+    // longer one: its radio cannot tell whether a frame arrived encrypted, so the
+    // tag (EspNowAuth::goodbyeTag) proves it comes from the gateway of its session.
     struct GoodbyePayload
     {
         uint8_t reason; // LinkReason

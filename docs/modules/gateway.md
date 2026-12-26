@@ -361,9 +361,9 @@ address. It searches every channel for the parent and follows it if it moves.
 - On every new session it sends its Last Will and its retained state, then subscribes to
   `+/resource/+/set`, `+/resource/+/invoke`, `<id>/#`, `all/console/in` and `Control/time`.
 - While it has no valid clock it publishes `time` on `Control/request` once a minute.
-- Topics are limited to 63 bytes.
+- Topics are limited to 192 bytes, root and namespace included.
 - The parent names the session by its Last Will, so the status of a node behind it does not rename it.
-- The parent publishes only this gateway's Last Will. Readers mark the nodes behind it offline (ID-9).
+- The parent publishes only this gateway's Last Will. Readers mark the nodes behind it unreachable (TREE-2).
 
 It is one uplink per build, and cannot be combined with `NM_GATEWAY_ESPNOW` yet: that needs loop
 avoidance between gateways.

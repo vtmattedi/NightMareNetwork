@@ -80,10 +80,10 @@ int main(int argc, char **argv)
     // Refused for the right reason.
     Client::Settings wrong = settings;
     wrong.key[0] ^= 1;
-    CHECK(!a.client.open(wrong) && a.client.error() == "wrong network key or namespace");
+    CHECK(!a.client.open(wrong) && a.client.error() == "wrong network key");
     wrong = settings;
     wrong.nsId = "farm";
-    CHECK(!a.client.open(wrong) && a.client.error() == "wrong network key or namespace");
+    CHECK(!a.client.open(wrong) && a.client.error() == "the gateway did not answer the login: another namespace?");
     wrong = settings;
     wrong.nsId = "";
     CHECK(!a.client.open(wrong));

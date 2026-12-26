@@ -45,8 +45,6 @@ namespace NightMare::EspNowClient
         constexpr uint32_t SearchIntervalMs = 3000;   // probe rate on a fixed/AP channel
         constexpr uint32_t HopIntervalMs = 300;       // dwell per channel while hopping
         constexpr uint32_t HandshakeStepMs = 1000;    // CONNECT->CHALLENGE, AUTH->CONNACK
-        constexpr uint32_t SecuringRetryMs = 300;     // between encrypted PINGs while SECURING
-        constexpr uint8_t SecuringPings = 5;          // then the handshake failed
         constexpr uint8_t HandshakeAttempts = 3;      // on one gateway before searching again
         constexpr uint32_t RejectedBackoffMs = 10000; // after AUTH_FAILED / UNSUPPORTED_VERSION
         constexpr uint32_t MinHeartbeatMs = 1000;
@@ -106,15 +104,12 @@ namespace NightMare::EspNowClient
             uint16_t authId = 0;    // CONNACK echoes it
             uint16_t pingId = 0;    // PONG echoes it
             uint64_t pingSentUs = 0;
-            uint8_t pingTries = 0;
             uint8_t missed = 0;
             uint8_t failures = 0;
             uint32_t heartbeatMs = 0;
             uint64_t deadlineUs = 0;
             uint64_t backoffUntilUs = 0;
             // Checks that a DISCONNECT comes from the gateway of this session.
-            uint8_t byeKey[Auth::GoodbyeKeySize] = {};
-            bool byeKeySet = false;
         } hs;
 
         // Session frames are encrypted here, not by the radio. The sealer belongs
@@ -533,7 +528,7 @@ namespace NightMare::EspNowClient
             return sendTo(mac, type, id, session, data, length);
         }
 
-        // [retained:1][reserved:1][topicLength:6][topic][payload]
+        // [flags u8, bit 0 = retained][topicLength u8][topic][payload]
         bool encodeMessage(std::vector<uint8_t> &out, const char *topic, const uint8_t *payload,
                            size_t length, bool retained)
         {
@@ -544,8 +539,9 @@ namespace NightMare::EspNowClient
                 strpbrk(topic, "+#") != nullptr)
                 return false;
             out.clear();
-            out.reserve(1 + topicLength + length);
-            out.push_back(static_cast<uint8_t>((retained ? 0x80 : 0) | topicLength));
+            out.reserve(2 + topicLength + length);
+            out.push_back(retained ? 1 : 0);
+            out.push_back(static_cast<uint8_t>(topicLength));
             out.insert(out.end(), topic, topic + topicLength);
             if (length > 0)
                 out.insert(out.end(), payload, payload + length);
@@ -673,8 +669,6 @@ namespace NightMare::EspNowClient
             clearControl(); // the next session subscribes again from scratch
             Auth::wipe(&hs.clientNonce, sizeof(hs.clientNonce));
             Auth::wipe(&hs.gatewayNonce, sizeof(hs.gatewayNonce));
-            Auth::wipe(hs.byeKey, sizeof(hs.byeKey));
-            hs.byeKeySet = false;
             opener.clear();
             Guard guard(sendMutex);
             sealer.clear();
@@ -750,7 +744,8 @@ namespace NightMare::EspNowClient
                 sendTo(BroadcastMac, FrameType::CONNECT, hs.connectId, 0, &connect, sizeof(connect));
                 return;
             }
-            const ConnectPayload connect{hs.clientNonce, CAPABILITY_SEALED};
+            ConnectPayloadV0Id connect{hs.clientNonce, CAPABILITY_SEALED, {}};
+            memcpy(connect.clientMac, hs.selfMac, 6);
             sendTo(BroadcastMac, FrameType::CONNECT, hs.connectId, 0, &connect, sizeof(connect));
         }
 
@@ -835,17 +830,43 @@ namespace NightMare::EspNowClient
                 return;
             }
 
+            // The nonce alone comes from older firmware, or from someone who
+            // changed our CONNECT on the way. Nothing here can be verified, so it
+            // costs that address a short wait, and there is no falling back.
+            if (frame.header.length != sizeof(ChallengePayload))
+            {
+                LOG_ERROR(TagLink, "gateway %s cannot encrypt the session our way: update the gateway first",
+                          macText(from).text);
+                gatewayBackoff.block(from, nowUs(), 30, GatewayBackoff::MaxBusyS);
+                enterSearching();
+                return;
+            }
             ChallengePayload challenge;
             memcpy(&challenge, frame.data, sizeof(challenge));
+            if (memcmp(challenge.gatewayMac, from, 6) != 0)
+                return;
             hs.gatewayNonce = challenge.gatewayNonce;
 
             Auth::HandshakeContext context = handshakeContext(from);
             AuthPayload auth{};
-            const bool ok = Auth::authProof(Psk, PskLength, context, auth.proof);
+            uint8_t up[EspNowSeal::KeySize];
+            uint8_t down[EspNowSeal::KeySize];
+            const bool ok = Auth::authProof(Psk, PskLength, context, auth.proof) &&
+                            EspNowSeal::deriveKeys(Psk, PskLength, context, up, down);
             Auth::wipe(&context, sizeof(context));
+            Auth::wipe(&hs.clientNonce, sizeof(hs.clientNonce));
+            Auth::wipe(&hs.gatewayNonce, sizeof(hs.gatewayNonce));
+            if (ok)
+            {
+                opener.init(down); // the CONNACK already comes under it
+                Guard guard(sendMutex);
+                sealer.init(up);
+            }
+            Auth::wipe(up, sizeof(up));
+            Auth::wipe(down, sizeof(down));
             if (!ok)
             {
-                LOG_ERROR(TagLink, "could not compute the AUTH proof");
+                LOG_ERROR(TagLink, "could not compute the proof and keys");
                 handshakeFailed("no proof");
                 return;
             }
@@ -855,9 +876,17 @@ namespace NightMare::EspNowClient
             setDeadline(HandshakeStepMs);
         }
 
+        bool awaitingConnAck(const FrameHeader &header)
+        {
+            return static_cast<FrameType>(header.type) == FrameType::CONNACK &&
+                   state() == State::AUTHENTICATING && header.messageId == hs.authId;
+        }
+
+        // It opened with the new key, so the gateway holds the network key and the
+        // session is in use from here.
         void onConnAck(const Frame &frame)
         {
-            if (state() != State::AUTHENTICATING || frame.header.messageId != hs.authId)
+            if (!awaitingConnAck(frame.header))
                 return;
 
             ConnAckPayload ack;
@@ -872,46 +901,17 @@ namespace NightMare::EspNowClient
             uint8_t mac[6];
             if (!gatewayAddress(mac))
                 return;
-            if ((ack.capabilities & CAPABILITY_SEALED) == 0)
-            {
-                // Either its firmware is older or someone changed our CONNECT on the
-                // way. There is no falling back to the radio's encryption.
-                LOG_ERROR(TagLink, "gateway %s cannot encrypt the session our way: update the gateway first",
-                          macText(mac).text);
-                gatewayBackoff.block(mac, nowUs(), 30, GatewayBackoff::MaxGoodbyeS);
-                enterSearching();
-                return;
-            }
-            Auth::HandshakeContext context = handshakeContext(mac);
-            uint8_t up[EspNowSeal::KeySize];
-            uint8_t down[EspNowSeal::KeySize];
-            const bool derived = EspNowSeal::deriveKeys(Psk, PskLength, context, up, down);
-            hs.byeKeySet = Auth::goodbyeKey(Psk, PskLength, context, hs.byeKey);
-            Auth::wipe(&context, sizeof(context));
-            Auth::wipe(&hs.clientNonce, sizeof(hs.clientNonce));
-            Auth::wipe(&hs.gatewayNonce, sizeof(hs.gatewayNonce));
-            if (derived)
-            {
-                opener.init(down);
-                Guard guard(sendMutex);
-                sealer.init(up);
-            }
-            Auth::wipe(up, sizeof(up));
-            Auth::wipe(down, sizeof(down));
-            if (!derived)
-            {
-                handshakeFailed("session key");
-                return;
-            }
-
             portENTER_CRITICAL(&lock);
             cid = frame.header.cid;
             portEXIT_CRITICAL(&lock);
-            LOG(TagLink, "authenticated as session %u, securing", frame.header.cid);
-            setState(State::SECURING);
-            hs.pingTries = 1;
-            sendPing();
-            setDeadline(SecuringRetryMs);
+            hs.failures = 0;
+            hs.missed = 0;
+            LOG(TagLink, "connected to gateway %s, session %u, heartbeat %lu ms", macText(mac).text,
+                frame.header.cid, static_cast<unsigned long>(hs.heartbeatMs));
+            restoreLastWill();
+            setState(State::CONNECTED);
+            sendPing(); // for the round trip time
+            setDeadline(hs.heartbeatMs);
         }
 
         void onPong(const Frame &frame)
@@ -923,19 +923,6 @@ namespace NightMare::EspNowClient
             lastRttMs = rtt;
             portEXIT_CRITICAL(&lock);
             hs.missed = 0;
-            if (state() != State::SECURING)
-                return;
-
-            // The PONG opened with the session key: both ends derived the same one.
-            hs.failures = 0;
-            uint8_t mac[6];
-            gatewayAddress(mac);
-            LOG(TagLink, "connected to gateway %s, session %u, rtt %lu ms, heartbeat %lu ms",
-                macText(mac).text, frame.header.cid, static_cast<unsigned long>(rtt),
-                static_cast<unsigned long>(hs.heartbeatMs));
-            restoreLastWill();
-            setState(State::CONNECTED);
-            setDeadline(hs.heartbeatMs);
         }
 
         void onError(const Frame &frame)
@@ -962,11 +949,10 @@ namespace NightMare::EspNowClient
                 return;
             case ErrorCode::INVALID_SESSION:
             case ErrorCode::NOT_CONNECTED:
-                if (now != State::SECURING && now != State::CONNECTED)
+                if (now != State::CONNECTED)
                     return;
                 LOG_WARNING(TagLink, "gateway no longer knows session %u, reconnecting", currentCid());
-                if (now == State::CONNECTED)
-                    setState(State::CONNECTING); // leaves CONNECTED before the new handshake
+                setState(State::CONNECTING); // leaves CONNECTED before the new handshake
                 startHandshake();
                 return;
             case ErrorCode::REJECTED:
@@ -984,21 +970,11 @@ namespace NightMare::EspNowClient
         // over now instead of after missed heartbeats.
         void onDisconnect(const Frame &frame)
         {
-            const State now = state();
-            if ((now != State::SECURING && now != State::CONNECTED) || frame.header.cid != currentCid() ||
-                frame.header.length != sizeof(GoodbyePayload) || !hs.byeKeySet)
+            // Only a frame that opened gets here, so it is from our gateway.
+            if (state() != State::CONNECTED || frame.header.length != sizeof(BusyPayload))
                 return;
-            GoodbyePayload goodbye;
+            BusyPayload goodbye;
             memcpy(&goodbye, frame.data, sizeof(goodbye));
-            uint8_t expected[Auth::GoodbyeTagSize];
-            const bool genuine =
-                Auth::goodbyeTag(hs.byeKey, frame.header.cid, goodbye.reason, goodbye.retryAfterS, expected) &&
-                Auth::constantTimeEqual(expected, goodbye.tag, sizeof(expected));
-            if (!genuine)
-            {
-                LOG_WARNING(TagLink, "ignoring a DISCONNECT that does not prove it is from our gateway");
-                return;
-            }
             uint8_t mac[6];
             if (!gatewayAddress(mac))
                 return;
@@ -1072,10 +1048,10 @@ namespace NightMare::EspNowClient
                 length = whole.size();
             }
 
-            if (length < 1)
+            if (length < 2)
                 return;
-            const size_t topicLength = data[0] & 0x3F;
-            if (topicLength == 0 || length < 1 + topicLength)
+            const size_t topicLength = data[1];
+            if (topicLength == 0 || length < 2 + topicLength)
                 return;
             MessageCallback callback;
             portENTER_CRITICAL(&lock);
@@ -1083,9 +1059,9 @@ namespace NightMare::EspNowClient
             portEXIT_CRITICAL(&lock);
             if (callback == nullptr)
                 return;
-            const std::string topic(reinterpret_cast<const char *>(data + 1), topicLength);
-            callback(topic.c_str(), data + 1 + topicLength, length - 1 - topicLength,
-                     (data[0] & 0x80) != 0);
+            const std::string topic(reinterpret_cast<const char *>(data + 2), topicLength);
+            callback(topic.c_str(), data + 2 + topicLength, length - 2 - topicLength,
+                     (data[0] & 0x01) != 0);
         }
 
         void handleControl(RxFrame &rx)
@@ -1093,7 +1069,8 @@ namespace NightMare::EspNowClient
             if (isSealed(rx.frame.header))
             {
                 // Forged, altered, repeated, or from an earlier session: no trace.
-                if (rx.frame.header.cid != currentCid() || !opener.open(rx.frame) ||
+                if ((rx.frame.header.cid != currentCid() && !awaitingConnAck(rx.frame.header)) ||
+                    !opener.open(rx.frame) ||
                     validateFrame(reinterpret_cast<const uint8_t *>(&rx.frame), frameSize(rx.frame)) !=
                         FrameCheck::OK)
                     return;
@@ -1202,16 +1179,6 @@ namespace NightMare::EspNowClient
             case State::AUTHENTICATING:
                 handshakeFailed("no CONNACK");
                 return;
-            case State::SECURING:
-                if (hs.pingTries >= SecuringPings)
-                {
-                    handshakeFailed("no PONG to the encrypted PING");
-                    return;
-                }
-                ++hs.pingTries;
-                sendPing();
-                setDeadline(SecuringRetryMs);
-                return;
             case State::CONNECTED:
                 if (hs.missed >= settings.missedBeforeLost)
                 {
@@ -1257,7 +1224,9 @@ namespace NightMare::EspNowClient
             if (isSealed(header))
             {
                 // Opened by the client task: this one has no stack for it.
-                if (!fromGateway || header.cid != currentCid())
+                const bool connAck = static_cast<FrameType>(header.type) == FrameType::CONNACK &&
+                                     state() == State::AUTHENTICATING;
+                if (!fromGateway || (header.cid != currentCid() && !connAck))
                 {
                     if (static_cast<FrameType>(header.type) == FrameType::MESSAGE)
                         note(RxNote::MessageIgnored, from, &header, rssi, fromGateway ? 0 : 1);
@@ -1277,11 +1246,10 @@ namespace NightMare::EspNowClient
                         return;
                     break;
                 case FrameType::ERROR:
-                    if (state() == State::SECURING || state() == State::CONNECTED)
+                    if (state() == State::CONNECTED)
                         return;
                     break;
                 case FrameType::CHALLENGE:
-                case FrameType::CONNACK:
                 case FrameType::BUSY:
                     break;
                 default:
@@ -1349,7 +1317,6 @@ namespace NightMare::EspNowClient
         case State::SEARCHING: return "searching";
         case State::CONNECTING: return "connecting";
         case State::AUTHENTICATING: return "authenticating";
-        case State::SECURING: return "securing";
         case State::CONNECTED: return "connected";
         }
         return "?";
@@ -1563,7 +1530,7 @@ namespace NightMare::EspNowClient
         }
         // A LAST_WILL whose topic length is 0 removes the stored will. A new
         // session starts without one, so only a live session needs telling.
-        static const uint8_t NoWill[] = {0};
+        static const uint8_t NoWill[] = {0, 0};
         if (hadWill && state() == State::CONNECTED)
             sendSession(FrameType::LAST_WILL, NoWill, sizeof(NoWill));
         return true;

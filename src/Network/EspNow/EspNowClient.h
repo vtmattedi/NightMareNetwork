@@ -22,7 +22,7 @@
 
 namespace NightMare::EspNowClient
 {
-constexpr size_t MaxTopicLength = 63; // 6-bit length in the message encoding
+constexpr size_t MaxTopicLength = 192; // root and namespace count too, at the gateway
 
 enum class State : uint8_t
 {
@@ -30,7 +30,6 @@ enum class State : uint8_t
     SEARCHING,      // no gateway yet: probing (and hopping channels if free to)
     CONNECTING,     // CONNECT sent to a known gateway, waiting for CHALLENGE
     AUTHENTICATING, // AUTH sent, waiting for CONNACK
-    SECURING,       // LMK installed, encrypted PING sent, waiting for PONG
     CONNECTED       // secure session: publish/subscribe traffic flows
 };
 

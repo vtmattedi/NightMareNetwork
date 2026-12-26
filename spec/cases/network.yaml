@@ -1,0 +1,63 @@
+# Links, gateways, using others, identity, console, jobs, telemetry and updates. All since 1.2.
+# what: behaviour -> as in identity.yaml
+kind: identity
+cases:
+  - {id: link-1-a, rule: LINK-1, since: "1.2", what: behaviour, when: "a node moves from MQTT to ESP-NOW", then: "its topics and payloads are the same as before"}
+  - {id: link-2-a, rule: LINK-2, since: "1.2", what: behaviour, when: "the same SUBSCRIBE is sent over ESP-NOW and over TCP", then: "both frames have the same layout, and with the same keys and counter the same bytes"}
+  - {id: link-3-a, rule: LINK-3, since: "1.2", what: behaviour, when: "a node set to namespace lab logs in to a gateway set to home with the same key", then: "no session is made"}
+  - {id: link-4-a, rule: LINK-4, since: "1.2", what: behaviour, when: "a node logs in twice", then: "the second session uses other keys, and a frame recorded in the first is refused"}
+  - {id: link-5-a, rule: LINK-5, since: "1.2", what: behaviour, when: "someone in range repeats an encrypted set they recorded", then: "the value is not set again"}
+  - {id: link-6-a, rule: LINK-6, since: "1.2", what: behaviour, when: "a current board logs in to a gateway on older firmware", then: "the board ends the login and looks for another gateway"}
+  - {id: link-7-a, rule: LINK-7, since: "1.2", what: behaviour, when: "a SUBSCRIBE is sent twice because the first ACK was lost", then: "both get ACK, and each message arrives once"}
+  - {id: link-8-a, rule: LINK-8, since: "1.2", what: behaviour, when: "a connected node loses power", then: "the gateway publishes its Last Will once the limit has passed"}
+  - {id: link-9-a, rule: LINK-9, since: "1.2", what: behaviour, when: "a board restarts and logs in while the gateway still holds its old session", then: "the old session goes and no offline status is published"}
+  - {id: link-10-a, rule: LINK-10, since: "1.2", what: behaviour, when: "a gateway restarts for an update", then: "the wills are published, then each node gets DISCONNECT with reason restarting"}
+  - {id: link-11-a, rule: LINK-11, since: "1.2", what: behaviour, when: "a forged BUSY asks a searching node to wait an hour", then: "the node waits 30 s"}
+  - {id: link-12-a, rule: LINK-12, since: "1.2", what: behaviour, when: "Sherlock in namespace home publishes its status over TCP", then: "the frame carries Sherlock/status, and the broker gets nm/home/Sherlock/status"}
+  - {id: route-1-a, rule: ROUTE-1, since: "1.2", what: behaviour, when: "a node has both MQTT and ESP-NOW connected", then: "its states are published on one of them"}
+  - {id: route-2-a, rule: ROUTE-2, since: "1.2", what: behaviour, when: "a node working over ESP-NOW loses its MQTT connection", then: "its status stays online"}
+  - {id: route-3-a, rule: ROUTE-3, since: "1.2", what: behaviour, when: "a node moves from MQTT to gateway G over ESP-NOW", then: "it publishes its status with via transport ESP_NOW and gateway G, then its manifest and states"}
+  - {id: route-4-a, rule: ROUTE-4, since: "1.2", what: behaviour, when: "a gateway announces it is ready but the login fails", then: "the node stays on MQTT"}
+  - {id: route-5-a, rule: ROUTE-5, since: "1.2", what: behaviour, when: "the gateway of a service set to TCP then MQTT stops", then: "the service carries on over MQTT"}
+  - {id: gw-1-a, rule: GW-1, since: "1.2", what: behaviour, when: "a gateway connects", then: "status, gateway/network and gateway/clients are published retained"}
+  - {id: gw-2-a, rule: GW-2, since: "1.2", what: behaviour, when: "a gateway restarts", then: "its documents carry another generation"}
+  - {id: gw-3-a, rule: GW-3, since: "1.2", what: behaviour, when: "a gateway reconnects while the broker holds an old state of a child", then: "the gateway publishes the newer state before it receives the old one"}
+  - {id: gw-4-a, rule: GW-4, since: "1.2", what: behaviour, when: "a TCP child publishes a state that an ESP-NOW child subscribes to", then: "the ESP-NOW child and the broker get it, and the sender does not"}
+  - {id: gw-5-a, rule: GW-5, since: "1.2", what: behaviour, when: "a child subscribes to a state published an hour ago", then: "it gets that state, marked retained"}
+  - {id: gw-6-a, rule: GW-6, since: "1.2", what: behaviour, when: "a child logs in and sets its Last Will", then: "gateway/clients is published again with that child and will"}
+  - {id: gw-7-a, rule: GW-7, since: "1.2", what: behaviour, when: "the offline status of an earlier generation arrives after the gateway has restarted", then: "nothing is marked offline"}
+  - {id: gw-8-a, rule: GW-8, since: "1.2", what: behaviour, when: "the broker replays an old offline status of a connected child", then: "the child stays online"}
+  - {id: gw-9-a, rule: GW-9, since: "1.2", what: behaviour, when: "someone clears the retained status of a connected gateway", then: "it is back at the gateway's next turn"}
+  - {id: gw-10-a, rule: GW-10, since: "1.2", what: behaviour, when: "gateway:downlink:tcp is set to false", then: "TCP children are told goodbye as LINK-10 says, and ESP-NOW children stay"}
+  - {id: gw-11-a, rule: GW-11, since: "1.2", what: behaviour, when: "GATEWAY DISABLE arrives on console/in", then: "the gateway answers an error and keeps running"}
+  - {id: gw-12-a, rule: GW-12, since: "1.2", what: behaviour, when: "a gateway behind another loses power", then: "its parent publishes one offline status, and readers show the nodes behind it as unreachable"}
+  - {id: use-1-a, rule: USE-1, since: "1.2", what: behaviour, when: "a controller has an input door that is not connected yet", then: "its consume manifest lists door with bound false and an empty device and resource"}
+  - {id: use-2-a, rule: USE-2, since: "1.2", what: behaviour, when: "door is moved from Mycroft/door to Moriarty/door", then: "the consume manifest is published with Moriarty"}
+  - {id: use-3-a, rule: USE-3, since: "1.2", what: behaviour, when: "a person sets a light on and its owner never answers", then: "the light shows on for 5 s at most, then its last reported state"}
+  - {id: mir-1-a, rule: MIR-1, since: "1.2", what: behaviour, when: "ac_door depends on door, and door becomes true", then: "ac_door is published as true"}
+  - {id: mir-2-a, rule: MIR-2, since: "1.2", what: behaviour, when: "the owner of door withdraws it", then: "ac_door becomes unavailable and its state is published empty"}
+  - {id: id-1-a, rule: ID-1, since: "1.2", what: behaviour, when: "LABEL SET Bedroom AC arrives", then: "status is published with the new name, on the same topic"}
+  - {id: id-2-a, rule: ID-2, since: "1.2", what: behaviour, when: "a new board adopts the address of the one it replaces", then: "after a restart it publishes there, and its first address is cleared"}
+  - {id: id-3-a, rule: ID-3, since: "1.2", what: behaviour, when: "NAMESPACE lab arrives at a node in home", then: "it stays in home until it restarts"}
+  - {id: id-4-a, rule: ID-4, since: "1.2", what: behaviour, when: "TIMEZONE SET <-03>3 arrives", then: "local times change at once, and still hold after a restart"}
+  - {id: con-6-a, rule: CON-6, since: "1.2", what: behaviour, when: "the line ping arrives", then: "the answer is PONG"}
+  - {id: con-7-a, rule: CON-7, since: "1.2", what: behaviour, when: "> level set 40 arrives and level is an integer that can be written", then: "level becomes 40 and its state is published"}
+  - {id: con-8-a, rule: CON-8, since: "1.2", what: behaviour, when: "> nothing get arrives and there is no such resource", then: "the answer starts with ERROR:"}
+  - {id: con-9-a, rule: CON-9, since: "1.2", what: behaviour, when: "PING arrives on all/console/in", then: "every node publishes PONG on its own console/out"}
+  - {id: con-10-a, rule: CON-10, since: "1.2", what: behaviour, when: "two programs use the same caller at once", then: "both see both answers"}
+  - {id: job-1-a, rule: JOB-1, since: "1.2", what: behaviour, when: "JOB AFTER night 5000 PING arrives", then: "PING runs once, 5 s later"}
+  - {id: job-2-a, rule: JOB-2, since: "1.2", what: behaviour, when: "a node with one job of each kind restarts", then: "JOB LIST has the AT and the EVERY WALL"}
+  - {id: job-3-a, rule: JOB-3, since: "1.2", what: behaviour, when: "a node restarts without a clock after the time of a JOB AT", then: "the job does not run until the clock is valid"}
+  - {id: job-4-a, rule: JOB-4, since: "1.2", what: behaviour, when: "a JOB AT with the command REBOOT comes due", then: "the node restarts once"}
+  - {id: job-5-a, rule: JOB-5, since: "1.2", what: behaviour, when: "a node is off for three hours with an hourly job", then: "the job runs once when due again, not three times"}
+  - {id: job-6-a, rule: JOB-6, since: "1.2", what: behaviour, when: "JOB CLEAR arrives", then: "the node's own periodic work carries on"}
+  - {id: tel-3-a, rule: TEL-3, since: "1.2", what: behaviour, when: "a node loses power", then: "its telemetry/network still says connected, and readers show it offline from its status"}
+  - {id: tel-4-a, rule: TEL-4, since: "1.2", what: behaviour, when: "CONFIG SET heartbeat:period 60 arrives", then: "heartbeats come every 60 s from then on"}
+  - {id: ota-1-a, rule: OTA-1, since: "1.2", what: behaviour, when: "OTA START arrives at a board with one application slot", then: "the answer is error unavailable"}
+  - {id: ota-2-a, rule: OTA-2, since: "1.2", what: behaviour, when: "an image signed with an unknown key is offered", then: "the answer is error unknown_key, and nothing is written"}
+  - {id: ota-3-a, rule: OTA-3, since: "1.2", what: behaviour, when: "an image of an older version is offered without the downgrade flag", then: "the answer is error older_version"}
+  - {id: ota-4-a, rule: OTA-4, since: "1.2", what: behaviour, when: "one piece is lost on the way", then: "the node asks for it again and nothing after it is written first"}
+  - {id: ota-5-a, rule: OTA-5, since: "1.2", what: behaviour, when: "a second sender starts an update while one is running", then: "it gets error busy, and ota/state names the first sender"}
+  - {id: ota-6-a, rule: OTA-6, since: "1.2", what: behaviour, when: "all of an image has arrived", then: "ota/state says received and the node keeps running the old one"}
+  - {id: ota-7-a, rule: OTA-7, since: "1.2", what: behaviour, when: "a new image cannot connect for 5 minutes", then: "the node goes back to the old image, and ota/state says rolled_back"}
+  - {id: ota-8-a, rule: OTA-8, since: "1.2", what: behaviour, when: "a board behind a gateway is updated", then: "the sender uses the same topics as for a board on MQTT"}

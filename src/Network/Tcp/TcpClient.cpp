@@ -139,6 +139,7 @@ bool Client::handshake()
     version_ = wireVersion(namespaced);
     Connect connect;
     esp_fill_random(&connect.clientNonce, sizeof(connect.clientNonce));
+    connect.capabilities = CAPABILITY_SEALED;
     memcpy(connect.clientId, settings_.clientId, ClientIdSize);
     if (namespaced)
         connect.nsTag = EspNowAuth::namespaceTag(settings_.nsId.data(), settings_.nsId.size());
@@ -154,29 +155,27 @@ bool Client::handshake()
     // Reads one unencrypted frame, expected to be `type`.
     const auto expect = [&](FrameType type, Header &got) {
         if (!waitFrame(false, settings_.timeoutMs))
+        {
+            // A gateway of another namespace closes without a word.
+            if (type == FrameType::CHALLENGE)
+                error_ = "the gateway did not answer the login: another namespace?";
             return fail("no answer to the login");
+        }
         if (parseHeader(reader_.frame(), reader_.size(), false, version_, got) != Check::Ok)
             return fail("not a NightMare gateway, or another version");
         if (got.type == FrameType::ERROR)
         {
             const uint8_t code = got.dataLength != 0 ? reader_.frame()[DataOffset] : 0;
             if (code == static_cast<uint8_t>(ErrorCode::AUTH_FAILED))
-                return fail("wrong network key or namespace");
-            // The gateway may say why, and for how long, in one more frame.
-            reader_.next();
-            Header busy;
-            if (waitFrame(false, 1000) &&
-                parseHeader(reader_.frame(), reader_.size(), false, version_, busy) == Check::Ok &&
-                busy.type == FrameType::BUSY)
-            {
-                error_.clear();
-                readRefusal(reader_.frame() + DataOffset, busy.dataLength);
-                if (retryAfterS_ > 60) // anyone could have sent this
-                    retryAfterS_ = 60;
-                return false;
-            }
-            error_.clear();
+                return fail("wrong network key");
             return fail("the gateway refused the connection");
+        }
+        if (got.type == FrameType::BUSY)
+        {
+            readRefusal(reader_.frame() + DataOffset, got.dataLength);
+            if (retryAfterS_ > 30) // anyone could have sent this
+                retryAfterS_ = 30;
+            return false;
         }
         return got.type == type || fail("unexpected answer to the login");
     };
@@ -206,7 +205,7 @@ bool Client::handshake()
 
     // CONNACK is the first encrypted frame; a refusal is not encrypted. Their
     // lengths differ, so the length rule for each tells them apart: every
-    // CONNACK is 32 bytes, an ERROR 11.
+    // CONNACK is 36 bytes, an ERROR 11 and a BUSY 13.
     uint8_t length[LengthSize];
     size_t have = 0;
     const uint64_t deadline = nowMs() + settings_.timeoutMs;
@@ -220,7 +219,7 @@ bool Client::handshake()
         else if (nowMs() >= deadline || !ready(socket_, false, static_cast<uint32_t>(deadline - nowMs())))
             return fail("no answer to the login");
     }
-    const bool sealed = (length[0] | (length[1] << 8)) == HeaderSize + ConnAckSize + TagSize;
+    const bool sealed = (length[0] | (length[1] << 8)) == HeaderSize + ConnAckSize + SealSize;
     memcpy(reader_.writeAt(), length, LengthSize);
     const Check check = reader_.advance(LengthSize, sealed);
     if (check != Check::Incomplete)
@@ -236,7 +235,8 @@ bool Client::handshake()
         return fail("no answer to the login");
     if (down_.open(reader_.frame(), reader_.size(), version_, answer) != Check::Ok ||
         answer.type != FrameType::CONNACK || answer.cid == 0 ||
-        !decodeConnAck(reader_.frame() + DataOffset, answer.dataLength, capabilities, heartbeatMs_))
+        !decodeConnAck(reader_.frame() + SealedDataOffset, answer.dataLength, capabilities, heartbeatMs_) ||
+        (capabilities & CAPABILITY_SEALED) == 0)
         return fail("the gateway does not hold the network key");
     reader_.next();
     cid_ = answer.cid;
@@ -322,7 +322,7 @@ bool Client::handleFrame()
     if (check != Check::Ok)
         return fail(std::string("bad frame: ") + checkName(check));
     lastHeardMs_ = nowMs();
-    const bool alive = header.cid != cid_ || handleSessionFrame(header, reader_.frame() + DataOffset);
+    const bool alive = header.cid != cid_ || handleSessionFrame(header, reader_.frame() + SealedDataOffset);
     reader_.next();
     return alive;
 }

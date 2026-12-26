@@ -133,3 +133,86 @@ TIME-1: {level: MAY, text: "A node without a valid clock publishes time on Contr
 TIME-2: {level: MUST, text: "The first gateway on the way up that has a valid clock answers its side on Control/time, and does not pass the request on."}
 TIME-3: {level: MUST, text: "A gateway that cannot answer passes the request up, through any number of gateways, to the broker."}
 TIME-4: {level: MUST, text: "A node ignores a retained time."}
+
+# --- the rest of what the C++ does (since 1.2) ------------------------------------
+#
+# LINK and ROUTE bind whoever uses that link, GW gateways, USE and MIR nodes that use others,
+# JOB and OTA nodes that have jobs or updates.
+
+# How a node reaches a gateway. links/session.md is shared; links/espnow.md and links/tcp.md add the carrier.
+LINK-1: {level: MUST, text: "Core is the same over every link (MQTT, ESP-NOW, TCP): a topic, a retained flag, a subscription and a Last Will mean the same on each. No rule outside LINK, ROUTE and GW depends on the link."}
+LINK-2: {level: MUST, text: "Every link to a gateway carries the session of links/session.md, bit for bit: header, login, encryption, frames, goodbye and BUSY. A link only says how a frame gets across, how much fits in one and how a gateway is found."}
+LINK-3: {level: MUST, text: "Both ends prove they hold the network key without sending it: CONNECT, CHALLENGE, AUTH, CONNACK. The proof covers the namespace, both ids and a new random number from each side."}
+LINK-4: {level: MUST, text: "Each session has new keys, one for each direction, derived from the network key and that login. Every frame from CONNACK on is encrypted with AES-256-GCM and carries a counter that is never used twice."}
+LINK-5: {level: MUST, text: "A session frame that was altered, repeated or not encrypted has no effect and gets no answer. ESP-NOW drops it; TCP closes the connection."}
+LINK-6: {level: MUST, text: "A node never falls back to weaker encryption: it leaves a gateway that cannot do LINK-4 alone. A gateway may accept old nodes, and has a setting to refuse them."}
+LINK-7: {level: MUST, text: "A gateway answers SUBSCRIBE, UNSUBSCRIBE and LAST_WILL with ACK, or ERROR REJECTED when it refuses. Repeating one is harmless. MESSAGE is not acknowledged."}
+LINK-8: {level: MUST, text: "The gateway sets the heartbeat in CONNACK and the node sends PING that often. A gateway that hears nothing for 4 heartbeats ends the session and publishes its Last Will."}
+LINK-9: {level: MUST, text: "A node's DISCONNECT ends the session without its Last Will. A node that proves itself again replaces its old session, also without the Last Will, and even when the gateway is full."}
+LINK-10: {level: MUST, text: "A gateway that stops a link on purpose publishes each session's Last Will first and then sends DISCONNECT with a reason and retry_after. The node leaves that gateway alone for that time, 60 s at most."}
+LINK-11: {level: MUST, text: "A gateway that cannot take a node answers BUSY. BUSY cannot be verified, so it only delays the next login, by 30 s at most, and never touches a session."}
+LINK-12: {level: MUST, text: "Topics inside a session leave out the root and namespace. With them a topic still fits TOP-2."}
+
+# Choosing between links
+ROUTE-1: {level: MUST, text: "A node uses one link at a time for its topics and never publishes the same thing on two."}
+ROUTE-2: {level: MUST, text: "Only the link in use holds the Last Will on status. Losing another link never shows the node offline."}
+ROUTE-3: {level: MUST, text: "When a node changes link it does what PRES-2 says for a new connection, and via in its status names the new link and, behind a gateway, the gateway."}
+ROUTE-4: {level: MUST, text: "A node leaves a working link only once the new one is logged in. A gateway's announcement alone is not enough."}
+ROUTE-5: {level: SHOULD, text: "A node that can use several links tries them in its configured order and falls back when the one in use fails. Whether it returns by itself or when asked is its own choice."}
+
+# Gateways
+GW-1: {level: MUST, text: "A gateway is a node with kind gateway, and also publishes gateway/network (what it offers and whether its way up works) and gateway/clients (its sessions), both retained."}
+GW-2: {level: MUST, text: "A gateway makes a random generation at each start and puts it in its status, its Last Will, gateway/network and gateway/clients. Readers only compare it for equality."}
+GW-3: {level: MUST, text: "On connecting, a gateway publishes what it holds, then its status, gateway/network and gateway/clients, and only then subscribes."}
+GW-4: {level: MUST, text: "A gateway passes what a child publishes to the broker and to every other child subscribed to it, on any link, and never back to the sender."}
+GW-5: {level: MUST, text: "A gateway keeps the last retained message of each topic and gives it to a child that subscribes later. An empty retained message removes it."}
+GW-6: {level: MUST, text: "gateway/clients lists each session with its id, name, link and exact Last Will."}
+GW-7: {level: MUST, text: "When a gateway goes offline, readers and other gateways apply the Last Wills in its gateway/clients once, and only if the generation of both documents is the same."}
+GW-8: {level: MUST, text: "While a child has a session, its gateway ignores a retained status for it that comes from above."}
+GW-9: {level: MUST, text: "A gateway whose status or gateway/network is cleared publishes it again, and also both at least once a minute."}
+GW-10: {level: MUST, text: "A gateway offers the gateway:* resources of nmnw.yaml: the sensors always, and a switch for each link it serves."}
+GW-11: {level: MUST, text: "A gateway refuses any remote request that would cut its own way up, because nobody could undo it."}
+GW-12: {level: MUST, text: "A gateway may reach the network through another gateway. It logs in as a node, and the parent publishes only that gateway's Last Will; readers work out the nodes behind it with TREE-2."}
+
+# Using resources of other nodes
+USE-1: {level: MUST, text: "A node that uses resources of other nodes publishes manifest/consume/msgpack, retained, listing each one it declares and where it is connected, or that it is not."}
+USE-2: {level: MUST, text: "A node publishes its consume manifest again when an input is connected, moved or removed, and on every connect."}
+USE-3: {level: MUST, text: "A requested value may be shown before the owner confirms it, for 5 s at most. After that the owner's state is what counts."}
+MIR-1: {level: MUST, text: "A value with depends_on is the same value as the resource it names on the same node, has the same type and is read-only. It follows every update of that resource."}
+MIR-2: {level: MUST, text: "When that resource stops having a value, so does the one that depends on it, and its retained state is cleared."}
+
+# Identity
+ID-1: {level: MUST, text: "The address is part of topics; the label is only for people. LABEL SET changes the label at once and moves no topic. A label is at most 64 bytes without control characters."}
+ID-2: {level: MUST, text: "ADOPT <address> gives a node another address from its next start. It then clears the retained topics it had at the old one, and takes no other ADOPT until that is done."}
+ID-3: {level: MUST, text: "NAMESPACE <id> changes the namespace from the next start. The answer gives the namespace in use and the stored one."}
+ID-4: {level: MUST, text: "TIMEZONE SET takes a POSIX time zone of at most 128 characters, applies it at once and keeps it."}
+
+# Console, beyond PING, STATUS, INFO and HELP
+CON-6: {level: MUST, text: "A command is one line of at most 512 bytes: a command word, then up to 5 arguments. Case does not matter in the command word and subcommand. Double quotes or backticks keep spaces together."}
+CON-7: {level: MUST, text: "> <name> reads a value or runs an action. > <name> get, set <payload> and invoke [payload] say which. The payload is everything after the word, and follows the same rules as a set or invoke message."}
+CON-8: {level: MUST, text: "A command on > or CONFIG that fails answers a line starting with ERROR: and changes nothing."}
+CON-9: {level: MUST, text: "A command on all/console/in is run by every node, and each answers on its own console/out."}
+CON-10: {level: MUST, text: "The caller in console/controlled/<caller> is chosen by whoever asks: 1-64 bytes, with none of / + # or control characters. Keeping it unique is up to them."}
+CON-11: {level: MAY, text: "A node may take other commands. Which ones is up to it. HELP lists them, and its documentation describes them."}
+
+# Jobs (optional)
+JOB-1: {level: MUST, text: "A node with jobs takes JOB AT, AFTER, EVERY, LIST, DELETE and CLEAR. A job has a label and runs one console command."}
+JOB-2: {level: MUST, text: "JOB AT and JOB EVERY WALL go by the clock and are kept through a restart. JOB AFTER and JOB EVERY MONO count from when they were made and are lost on a restart."}
+JOB-3: {level: MUST, text: "A job that goes by the clock waits until the node has a valid one."}
+JOB-4: {level: MUST, text: "A saved job that runs once is removed before it runs, so a restart never runs it twice. If it cannot be removed it does not run."}
+JOB-5: {level: MUST, text: "Runs of a repeating job that were missed are not made up."}
+JOB-6: {level: MUST, text: "JOB commands only see and remove jobs made with JOB commands."}
+
+# Telemetry
+TEL-3: {level: MUST, text: "telemetry/network, if a node publishes it, is retained and says how the node was last connected. Whether it is online is only in status."}
+TEL-4: {level: MUST, text: "telemetry/heartbeat, if a node publishes it, is not retained and has uptime_ms and a counter. heartbeat:enable and heartbeat:period (15 to 86400 s) control it."}
+
+# Updates over the network (optional)
+OTA-1: {level: MUST, text: "A node that updates over the network says so in info.ota: available and chip. Another answers OTA START with error unavailable, or does not know the command."}
+OTA-2: {level: MUST, text: "A node runs only an image signed by a key it trusts, whoever sent it and by whatever path."}
+OTA-3: {level: MUST, text: "A node refuses an image for another chip or one that does not fit. It refuses an older version or one with uncommitted changes unless OTA START says to allow it."}
+OTA-4: {level: MUST, text: "The node being updated sets the pace: it asks for ranges on ota/need and the sender answers on ota/data. It takes only the next piece, with a correct checksum, and asks again for what is missing."}
+OTA-5: {level: MUST, text: "A node has one update at a time and answers busy to another. ota/state, retained, says how far it is, so a sender that restarts can go on."}
+OTA-6: {level: MUST, text: "Receiving an image does not start it. The node waits for OTA COMMIT, checks the whole image and its signature again, and only then restarts into it."}
+OTA-7: {level: MUST, text: "A new image is on trial until it is back on the same link within 5 minutes and stays up for 30. If it fails, crashes 3 times or is told OTA ROLLBACK, the node returns to the previous image."}
+OTA-8: {level: MUST, text: "Gateways pass update topics on like any other and keep nothing about them."}

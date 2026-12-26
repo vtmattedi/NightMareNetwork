@@ -28,6 +28,14 @@ topics:
     all_console_in:   {path: "all/console/in",                           retained: false, from: anyone}
     time_request:     {path: "Control/request",                          retained: false, from: anyone}
     time:             {path: "Control/time",                             retained: false, from: "whoever answers"}
+    consume_manifest: {path: "{device}/manifest/consume/msgpack",        retained: true,  from: owner}
+    telemetry_network:   {path: "{device}/telemetry/network",            retained: true,  from: owner}
+    telemetry_heartbeat: {path: "{device}/telemetry/heartbeat",          retained: false, from: owner}
+    gateway_network:  {path: "{device}/gateway/network",                 retained: true,  from: gateway}
+    gateway_clients:  {path: "{device}/gateway/clients",                 retained: true,  from: gateway}
+    ota_need:         {path: "{device}/ota/need",                        retained: false, from: owner}
+    ota_data:         {path: "{device}/ota/data",                        retained: false, from: sender}
+    ota_state:        {path: "{device}/ota/state",                       retained: true,  from: owner}
 
 limits:
   name_bytes: 64            # device address, resource name, argument name
@@ -46,11 +54,35 @@ names:
   namespace_pattern: "^[a-z][a-z0-9-]{0,15}$"
   software_id_pattern: "^[a-z][a-z0-9-]{0,31}$"   # since 1.1
 
-# How a node can reach a gateway or broker. Each link has its own contract.
+# How a node can reach a gateway or broker (LINK rules).
 links:
-  mqtt:   "MQTT, the topics above"
-  espnow: "../docs/modules/espnow-protocol.md"
-  tcp:    "links/tcp.md"          # since 1.1
+  mqtt:   {contract: "MQTT, the topics above"}
+  espnow:                       # since 1.2
+    contract: links/espnow.md
+    session: true               # carries links/session.md
+    frame_data_bytes: 220       # a longer MESSAGE is split
+    frames_per_message: 255
+  tcp:                          # since 1.1
+    contract: links/tcp.md
+    session: true
+    frame_data_bytes: 8192
+    frames_per_message: 1
+    port: 7411
+
+# What every link with `session: true` shares: links/session.md. Since 1.2.
+session:
+  key_bytes: {min: 16, max: 64}
+  version_high: {readable: 0, encrypted: 3}
+  capabilities: 4               # SEALED, bit 2. Bits 0 and 1 are reserved
+  key_labels: {proof: NM-AUTH, up: NM-UP, down: NM-DOWN}
+  heartbeat_ms: 15000           # what gateways send in CONNACK today; nodes use what they receive
+  silent_heartbeats: 4          # LINK-8
+  login_s: 5
+  goodbye_limit_s: 60           # LINK-10
+  busy_limit_s: 30              # LINK-11
+  frame_type: {BEACON: 0, CONNECT: 1, CHALLENGE: 2, AUTH: 3, CONNACK: 4, DISCONNECT: 5, PING: 6, PONG: 7, SUBSCRIBE: 8, UNSUBSCRIBE: 9, MESSAGE: 10, LAST_WILL: 11, ACK: 12, ERROR: 13, FORWARD: 14, BUSY: 15}
+  error: {AUTH_FAILED: 1, UNSUPPORTED_VERSION: 2, INVALID_SESSION: 3, INVALID_FRAME: 4, NOT_CONNECTED: 5, REJECTED: 6}
+  goodbye_reason: {UNSPECIFIED: 0, DOWNLINK_OFF: 1, RESTARTING: 2, STOPPING: 3, SESSIONS_FULL: 4}
 
 # Numbers go on the wire. Only ever append.
 enums:
@@ -108,6 +140,60 @@ documents:
     format: json
     required: {timestamp: integer, offset: integer}      # Unix seconds, UTC; offset is 0
 
+  consume_manifest:         # since 1.2
+    format: msgpack
+    encoding_version: 3
+    document_version: 4
+    layout:
+      root:   [encoding_version, document_version, remotes]
+      value:  [kind, local_name, bound, device, resource, access, type]
+      action: [kind, local_name, bound, device, resource, arguments]
+      event:  [kind, local_name, bound, device, resource, type]
+
+  gateway_network:          # since 1.2
+    format: json
+    required: {schema: 1, id: string, kind: gateway, online: boolean, generation: string}
+    optional:
+      capabilities: object  # {esp_now, tcp, mqtt_bridge_remote, mqtt_bridge_local}, booleans
+      radio: object         # {channel, ssid?, bssid?}
+      uplinks: object       # {remote_mqtt: {ready}, local_mqtt: {ready}}
+      tcp: object           # {port}
+
+  gateway_clients:          # since 1.2
+    format: json
+    required: {schema: 1, id: string, generation: string, clients: array}
+    client: {id: string, name: string, connected: boolean, transport: "espnow or tcp", last_will: object}
+    last_will: {topic: string, retained: boolean, payload: "array of bytes, exactly as given"}
+
+  telemetry_heartbeat:      # since 1.2
+    format: json
+    required: {uptime_ms: integer, heartbeat: integer}
+
+  telemetry_network:        # since 1.2
+    format: json
+    optional:               # one object for each thing the node has
+      transport: object     # {preferred, active, state}
+      wifi_radio: object    # {supported, enabled, state}; the ones below have these too
+      wifi_ip: object       # and {ssid, ip, rssi, channel, tx_power_dbm} while connected
+      esp_now: object       # and {gateway_connected, channel, rtt_ms, session_id}
+      mqtt: object          # and {profile}
+      gateway_candidate: object
+
+  ota_need:                 # since 1.2
+    format: json
+    required: {sid: integer, ranges: "array of [offset, length]"}
+
+  ota_data:                 # since 1.2; integers little-endian
+    format: binary
+    layout: ["magic NO", "version u8 = 1", "sid u32", "offset u32", "crc32 u32", bytes]
+
+  ota_state:                # since 1.2
+    format: json
+    required: {state: string, boot: object}                # boot: {running, previous, pending, lastResult, reason?}
+    optional: {sid: integer, received: integer, size: integer, version: string, sender: string, chunk: integer, window: integer, commitAt: integer, error: string}
+    states: [idle, receiving, paused, received, verifying, rebooting, probation, confirmed, rolled_back]
+    errors: [busy, unavailable, unsupported_target, wrong_chip, older_version, dirty_image, too_big, bad_manifest, bad_signature, unknown_key, session_mismatch, hash_mismatch, flash_error, stalled, cancelled, self_test_failed, not_ready, bad_args, no_clock]
+
   config_list:              # since 1.2: the reply to CONFIG LIST JSON
     format: json
     entry: {name: string, type: string, require_reboot: boolean, value: string}
@@ -137,10 +223,31 @@ console:                    # since 1.2
   every_node: [PING, STATUS, INFO, HELP]
   with_configs: ["CONFIG LIST JSON", "CONFIG GET", "CONFIG SET", "CONFIG MANIFEST"]
   with_resources: [">"]
+  line_bytes: 512
+  max_arguments: 5
+  with_jobs: ["JOB AT", "JOB AFTER", "JOB EVERY", "JOB LIST", "JOB DELETE", "JOB CLEAR"]   # optional
+  with_updates: ["OTA START", "OTA COMMIT", "OTA CANCEL", "OTA STATUS", "OTA CONFIRM", "OTA ROLLBACK"]   # optional
+  identity: [LABEL, ADOPT, NAMESPACE, TIMEZONE]
+
+# What every gateway offers (GW-10). Since 1.2.
+gateway_resources:
+  sensors:
+    gateway:clients: integer
+    gateway:uplink: boolean
+    gateway:rx_dropped: integer         # the counters never reset while it runs; they wrap at 2^31
+    gateway:msgs_from_local: integer
+    gateway:msgs_from_remote: integer
+  switches:                             # one for each link it serves
+    gateway:downlink:espnow: boolean
+    gateway:downlink:tcp: boolean
 
 timing:
   offline_after_ttls: 2     # since 1.2: a sleeping node is offline after this many times its ttl_s
   stale_after_periods: 2    # a value is stale after this many advertise periods of silence
+  requested_value_ms: 5000  # since 1.2: how long a requested value may be shown unconfirmed (USE-3)
+  gateway_reassert_ms: 60000  # since 1.2 (GW-9)
+  heartbeat_period_s: {min: 15, max: 86400, default: 15}   # since 1.2 (TEL-4)
+  ota: {quiet_s: 4, pause_after_s: 120, drop_after_s: 600, reconnect_within_s: 300, healthy_for_s: 1800, crashes: 3}   # since 1.2
 
 tree:
   max_depth: 8              # since 1.1: a reader stops walking up after this many parents

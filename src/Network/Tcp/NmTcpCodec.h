@@ -1,11 +1,11 @@
 #pragma once
-// The NMNW TCP link's wire format (spec/links/tcp.md): framing, header checks,
-// handshake payloads, key derivation and AES-256-GCM. No sockets, no RTOS and
+// The session (spec/links/session.md) over a byte stream: each frame, exactly as
+// ESP-NOW sends it, with its length in front (spec/links/tcp.md). No sockets, no RTOS and
 // nothing ESP-only beyond mbedTLS, so both ends can use it and a PC can test it
 // (tests/host/tcp).
 //
 //   handshake:  [ length u16 ][ header 10 ][ data ]
-//   session:    [ length u16 ][ header 10 ][ encrypted data ][ tag 16 ]
+//   session:    [ length u16 ][ header 10 ][ counter u32 ][ encrypted data ][ tag 16 ]
 //
 // All integers are little-endian. "A frame" below includes the 2 length bytes.
 
@@ -21,41 +21,45 @@ namespace NightMare::TcpLink
 constexpr uint16_t DefaultPort = 7411;
 constexpr size_t LengthSize = 2;
 constexpr size_t HeaderSize = 10;
+constexpr size_t CounterSize = 4;
 constexpr size_t TagSize = 16;
+constexpr size_t SealSize = CounterSize + TagSize;
 constexpr size_t KeySize = 32;
 constexpr size_t ClientIdSize = 6;
 constexpr size_t MaxData = 8192;
 constexpr size_t MaxTopicLength = 192;
 // Largest `length` accepted before authentication, and in a session.
 constexpr size_t MaxHandshakeLength = 64;
-constexpr size_t MaxSessionLength = HeaderSize + MaxData + TagSize;
+constexpr size_t MaxSessionLength = HeaderSize + MaxData + SealSize;
 // Buffer sizes that hold any one frame of each phase.
 constexpr size_t HandshakeBufferSize = LengthSize + MaxHandshakeLength;
 constexpr size_t SessionBufferSize = LengthSize + MaxSessionLength;
-// A direction may use sequence numbers below this; the connection closes first.
+// A direction may use counters below this; the connection closes first.
 constexpr uint64_t SequenceLimit = 1ull << 32;
 
 constexpr size_t plainFrameSize(size_t dataLength) { return LengthSize + HeaderSize + dataLength; }
-constexpr size_t sealedFrameSize(size_t dataLength) { return plainFrameSize(dataLength) + TagSize; }
+constexpr size_t sealedFrameSize(size_t dataLength) { return plainFrameSize(dataLength) + SealSize; }
 // Where a frame's data starts, from the first length byte.
 constexpr size_t DataOffset = LengthSize + HeaderSize;
+constexpr size_t SealedDataOffset = DataOffset + CounterSize;
 
-// High nibble 2: TCP framing. Low nibble: NM protocol 1 with a namespace, else 0.
-constexpr uint8_t wireVersion(bool namespaced) { return static_cast<uint8_t>(0x20 | (namespaced ? 1 : 0)); }
+// The NM protocol: 1 with a namespace, else 0. The low nibble of a frame's version
+// byte; the high one says whether the frame is encrypted (Frame.h).
+constexpr uint8_t wireVersion(bool namespaced) { return namespaced ? 1 : 0; }
 
 struct Header
 {
     uint16_t messageId = 0;
     FrameType type = FrameType::BEACON;
     uint16_t cid = 0;
-    uint16_t dataLength = 0;
+    uint16_t dataLength = 0; // of the data itself, without counter and tag
 };
 
 enum class Check : uint8_t
 {
     Ok,
     Incomplete, // FrameReader: more bytes are needed
-    BadLength,  // `length` impossible for this phase, or it disagrees with dataLength
+    BadLength,  // `length` impossible for this phase, or it disagrees with the header's
     BadVersion,
     Fragmented, // frameIndex/totalFrames other than 0/1
     Forged,     // the tag does not verify (altered, reordered, replayed, wrong key)
@@ -67,15 +71,15 @@ const char *checkName(Check check);
 // allocating the rest of the frame. `sealed` selects the session rules.
 Check checkLength(size_t length, bool sealed);
 
-// Checks a complete frame's length and header. `version` is the only version
-// byte accepted. Does not decrypt.
+// Checks a complete frame's length and header. `version` is the only NM protocol
+// accepted. Does not decrypt.
 Check parseHeader(const uint8_t *frame, size_t size, bool sealed, uint8_t version, Header &out);
 
 // Builds a handshake (unencrypted) frame. header.dataLength says how much of
 // `data` to take. False if it does not fit in `outSize` or exceeds MaxData.
 bool encodePlain(const Header &header, uint8_t version, const uint8_t *data, uint8_t *out, size_t outSize);
 
-// One direction of a session: AES-256-GCM with its own sequence number.
+// One direction of a session: AES-256-GCM with its own counter, from 1.
 class Cipher
 {
 public:
@@ -88,10 +92,11 @@ public:
     void clear();
 
     // Writes sealedFrameSize(header.dataLength) bytes to `out`. `data` may be
-    // out + DataOffset, to encrypt in place.
+    // out + SealedDataOffset, to encrypt in place.
     bool seal(const Header &header, uint8_t version, const uint8_t *data, uint8_t *out, size_t outSize);
     // Verifies and decrypts a complete frame in place; the data is then at
-    // frame + DataOffset. Anything but Ok means the connection must close.
+    // frame + SealedDataOffset. TCP keeps order, so the counter must be exactly
+    // the next one. Anything but Ok means the connection must close.
     Check open(uint8_t *frame, size_t size, uint8_t version, Header &header);
 
     uint64_t sequence() const { return sequence_; }
@@ -103,7 +108,7 @@ private:
     // how mbedTLS was configured, which only NmTcpCodec.cpp arranges to see.
     static constexpr size_t ContextSize = 512;
     alignas(8) uint8_t context_[ContextSize];
-    uint64_t sequence_ = 0;
+    uint64_t sequence_ = 1;
     bool ready_ = false;
 };
 
