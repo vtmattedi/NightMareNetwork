@@ -10,7 +10,7 @@
 // All integers are little-endian. "A frame" below includes the 2 length bytes.
 
 #include <NightMare/Features.h>
-#if NM_GATEWAY_TCP
+#if NM_GATEWAY_TCP || NM_NETWORK_TCP
 #include <Network/EspNow/NightMareEspNow/Auth.h>
 #include <Network/EspNow/NightMareEspNow/Frame.h> // FrameType, ErrorCode
 #include <stddef.h>
@@ -191,4 +191,4 @@ bool encodeMessage(bool retained, const char *topic, size_t topicLength, const u
 bool validPublishTopic(const char *topic, size_t length);
 }
 
-#endif // NM_GATEWAY_TCP
+#endif // NM_GATEWAY_TCP || NM_NETWORK_TCP

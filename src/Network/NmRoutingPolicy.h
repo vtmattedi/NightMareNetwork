@@ -12,11 +12,13 @@ inline ConnectionType ResolveNetworkRoute(ConnectionType preferred,
                                           ConnectionType current,
                                           bool mqttUsable,
                                           bool espNowUsable,
-                                          bool espNowEligible)
+                                          bool espNowEligible,
+                                          bool tcpUsable = false)
 {
-    const auto usable = [mqttUsable, espNowUsable](ConnectionType connection) {
+    const auto usable = [mqttUsable, espNowUsable, tcpUsable](ConnectionType connection) {
         return connection == ConnectionType::MQTT ? mqttUsable :
-               connection == ConnectionType::ESP_NOW ? espNowUsable : false;
+               connection == ConnectionType::ESP_NOW ? espNowUsable :
+               connection == ConnectionType::TCP ? tcpUsable : false;
     };
     const auto eligible = [&usable, espNowEligible](ConnectionType connection) {
         return usable(connection) &&
@@ -28,7 +30,8 @@ inline ConnectionType ResolveNetworkRoute(ConnectionType preferred,
     if (usable(current))
         return current;
 
-    constexpr ConnectionType fallback[] = {ConnectionType::ESP_NOW,
+    constexpr ConnectionType fallback[] = {ConnectionType::TCP,
+                                            ConnectionType::ESP_NOW,
                                             ConnectionType::MQTT};
     if (preferred != ConnectionType::AUTO && eligible(preferred))
         return preferred;

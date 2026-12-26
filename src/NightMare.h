@@ -25,6 +25,9 @@
 #if NM_ENABLE_MQTT
 #include <Network/MQTT/NmMqttConnection.h>
 #endif
+#if NM_NETWORK_TCP
+#include <Network/Tcp/NmTcpConnection.h>
+#endif
 #if NM_NETWORK_ESPNOW
 #include <Network/EspNow/NmEspNowConnection.h>
 #endif

@@ -5,7 +5,8 @@
     python tests/host/tcp/run.py --docker    # anywhere with Docker
 
 codec_test.cpp checks the codec against spec/links/tcp-vectors.json;
-server_test.py drives the gateway's TCP server over real sockets. Both are built
+server_test.py drives the gateway's TCP server over real sockets; client_test.cpp
+runs the board's client against that server. All are built
 with AddressSanitizer and UBSan.
 """
 import json
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -91,6 +93,17 @@ def main():
         ["-o", str(server)] + libraries)
     run([str(codec)])
     run([sys.executable, str(HERE / "server_test.py"), str(server)])
+    client = build / "client_test"
+    run(flags + [str(HERE / "client_test.cpp"), str(SRC / "Network/Tcp/TcpClient.cpp")] +
+        [str(SRC / name) for name in COMMON] + ["-o", str(client), "-pthread"] + libraries)
+    key = "host-test-network-key-32-bytes!!"
+    gateway = subprocess.Popen([str(server), "17415", key, "home", "1000"])
+    try:
+        time.sleep(0.5)
+        run([str(client), "17415", key, str(gateway.pid)])
+    finally:
+        gateway.terminate()
+        gateway.wait(10)
     shutil.rmtree(build, ignore_errors=True)
 
 

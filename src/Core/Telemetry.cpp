@@ -23,6 +23,9 @@
 #if NM_ENABLE_WIFI_RADIO
 #include <Network/WiFiRadio/NmWifiRadioService.h>
 #endif
+#if NM_NETWORK_TCP
+#include <Network/Tcp/NmTcpConnection.h>
+#endif
 #if NM_NETWORK_ESPNOW
 #include <Network/EspNow/NmEspNowConnection.h>
 #include <Network/EspNow/EspNowClient.h>
@@ -224,6 +227,7 @@ void TelemetryService::appendBuild(JsonObject dst) const
     features["wifi"] = NM_ENABLE_WIFI != 0;
     features["mqtt"] = NM_ENABLE_MQTT != 0;
     features["espnow"] = NM_NETWORK_ESPNOW != 0;
+    features["tcp"] = NM_NETWORK_TCP != 0;
     features["console"] = NM_ENABLE_CONSOLE != 0;
     features["resources"] = NM_ENABLE_RESOURCES != 0;
     features["scheduler"] = NM_ENABLE_SCHEDULER != 0;
@@ -311,6 +315,14 @@ void TelemetryService::appendNetwork(JsonObject dst) const
     wifiIp["supported"] = false;
     wifiIp["enabled"] = false;
     wifiIp["state"] = "STOPPED";
+#endif
+
+#if NM_NETWORK_TCP
+    JsonObject tcp = dst["tcp"].to<JsonObject>();
+    tcp["enabled"] = NightMare::Tcp_enabled();
+    tcp["state"] = NightMare::ConnectivityStateName(NightMare::Tcp_state());
+    tcp["gateway_id"] = NightMare::Tcp_gatewayId();
+    tcp["rtt_ms"] = NightMare::Tcp_rttMs();
 #endif
 
     JsonObject espNow = dst["esp_now"].to<JsonObject>();

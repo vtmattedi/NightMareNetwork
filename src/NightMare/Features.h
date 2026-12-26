@@ -38,6 +38,22 @@
 #ifndef NM_NETWORK_ESPNOW
 #define NM_NETWORK_ESPNOW 0
 #endif
+// The encrypted TCP link to a gateway (spec/links/tcp.md), over the board's own
+// IP link. Uses the same network key as ESP-NOW, NM_ESPNOW_PSK.
+#ifndef NM_NETWORK_TCP
+#define NM_NETWORK_TCP 0
+#endif
+// First-boot defaults: the gateway's address and whether the link is on. Both are
+// saved Configs: nightmare:connection:tcp_host and tcp_enabled.
+#ifndef NM_TCP_GATEWAY_HOST
+#define NM_TCP_GATEWAY_HOST ""
+#endif
+#ifndef NM_TCP_GATEWAY_PORT
+#define NM_TCP_GATEWAY_PORT 7411
+#endif
+#ifndef NM_TCP_AUTO
+#define NM_TCP_AUTO 0
+#endif
 // The Wi-Fi radio (Network/WiFiRadio): driver initialised and started in STA
 // mode, with no association. Shared by the IP station, which joins an AP on
 // top of it, and ESP-NOW, which needs nothing more. Derived, not a choice: it
@@ -384,6 +400,12 @@
 #endif
 #if NM_ENABLE_MQTT && !NM_ENABLE_WIFI
 #error "NM_ENABLE_MQTT requires NM_ENABLE_WIFI: MQTT depends on the WiFiIP service"
+#endif
+#if NM_NETWORK_TCP && !NM_ENABLE_NETWORK
+#error "NM_NETWORK_TCP requires NM_ENABLE_NETWORK"
+#endif
+#if NM_NETWORK_TCP && NM_ENABLE_GATEWAY
+#error "NM_NETWORK_TCP is for boards: a gateway accepts TCP with NM_GATEWAY_TCP"
 #endif
 #if NM_NETWORK_ESPNOW && !NM_ENABLE_NETWORK
 #error "NM_NETWORK_ESPNOW requires NM_ENABLE_NETWORK"

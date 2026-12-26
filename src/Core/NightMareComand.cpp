@@ -33,6 +33,9 @@
 #if NM_ENABLE_MQTT
 #include <Network/MQTT/NmMqttConnection.h>
 #endif
+#if NM_NETWORK_TCP
+#include <Network/Tcp/NmTcpConnection.h>
+#endif
 #if NM_NETWORK_ESPNOW
 #include <Network/EspNow/NmEspNowConnection.h>
 #include <Network/EspNow/EspNowClient.h>
@@ -1161,6 +1164,7 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
             NightMare::Text::toUpper(value);
             if (value == "MQTT") connection = NightMare::ConnectionType::MQTT;
             else if (value == "ESP_NOW") connection = NightMare::ConnectionType::ESP_NOW;
+            else if (value == "TCP") connection = NightMare::ConnectionType::TCP;
             else if (value == "AUTO") connection = NightMare::ConnectionType::AUTO;
             else return false;
             return true;
@@ -1202,6 +1206,15 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
                                        : std::string();
 #else
             espNow["supported"] = false; espNow["enabled"] = false; espNow["state"] = "STOPPED";
+#endif
+            JsonObject tcp = doc["tcp"].to<JsonObject>();
+            tcp["supported"] = NM_NETWORK_TCP != 0;
+#if NM_NETWORK_TCP
+            tcp["enabled"] = NightMare::Tcp_enabled();
+            tcp["state"] = NightMare::ConnectivityStateName(NightMare::Tcp_state());
+            tcp["gateway_id"] = NightMare::Tcp_gatewayId();
+#else
+            tcp["enabled"] = false; tcp["state"] = "STOPPED";
 #endif
             JsonObject mqtt = doc["mqtt"].to<JsonObject>();
 #if NM_ENABLE_MQTT
@@ -1360,6 +1373,23 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
             }
         }
 #endif
+        else if (parsedMsg.subcommand == "TCP")
+        {
+            std::string action = parsedMsg.args[1]; NightMare::Text::toUpper(action);
+#if NM_NETWORK_TCP
+            if (action == "GET")
+            { JsonDocument doc; doc["supported"] = true; doc["enabled"] = NightMare::Tcp_enabled(); doc["state"] = NightMare::ConnectivityStateName(NightMare::Tcp_state()); finishJson(doc, true); }
+            else if (action == "ENABLE") lifecycleResult(NightMare::Tcp_enable(), "no_gateway_address", NightMare::Tcp_state());
+            else if (action == "DISABLE") lifecycleResult(NightMare::Tcp_disable(), "disable_failed", NightMare::Tcp_state());
+            else { JsonDocument doc; doc["ok"] = false; doc["reason"] = "unknown_tcp_command"; finishJson(doc, false); }
+#else
+            JsonDocument doc;
+            if (action == "GET")
+            { doc["supported"] = false; doc["enabled"] = false; doc["state"] = "STOPPED"; finishJson(doc, true); }
+            else
+            { doc["ok"] = false; doc["reason"] = "unsupported"; finishJson(doc, false); }
+#endif
+        }
 #if NM_NETWORK_ESPNOW
         else if (parsedMsg.subcommand == "ESPNOW")
         {

@@ -20,6 +20,9 @@
 #if NM_ENABLE_MQTT
 #include <Network/MQTT/NmMqttConnection.h>
 #endif
+#if NM_NETWORK_TCP
+#include <Network/Tcp/NmTcpConnection.h>
+#endif
 #if NM_NETWORK_ESPNOW
 #include <Network/EspNow/NmEspNowConnection.h>
 #endif
@@ -293,6 +296,10 @@ void startNightMareESP()
 #if NM_NETWORK_ESPNOW
     if (NightMare::EspNow_savedEnabled() && !NightMare::EspNow_enable())
         LOG_ERROR("NM", "ESP-NOW service did not start");
+#endif
+#if NM_NETWORK_TCP
+    if (NightMare::Tcp_savedEnabled() && !NightMare::Tcp_enable())
+        LOG_ERROR("NM", "TCP link did not start");
 #endif
 #if NM_ENABLE_MQTT
     if (NightMare::Mqtt_savedEnabled() && !NightMare::Mqtt_enable())

@@ -58,7 +58,9 @@ enum class ConnectionType : uint8_t
 {
     AUTO = 0,
     MQTT = 1,
-    ESP_NOW = 3
+    ESP_NOW = 3,
+    GATEWAY = 4,
+    TCP = 5
 };
 ```
 
@@ -82,7 +84,7 @@ does not duplicate publications over MQTT and ESP-NOW.
 
 ## Connections and the transport
 
-A connection is one compiled link (`MQTT`, `ESP_NOW`); the NMNW transport is
+A connection is one compiled link (`MQTT`, `ESP_NOW`, `TCP`); the NMNW transport is
 whichever connection currently carries the framework's traffic. The other
 connections stay usable by the application:
 
@@ -229,7 +231,7 @@ NightMare::OnNetworkStatus(onNetwork);
 ```
 
 `OnNetworkStatus()` installs one handler (a later call replaces it, `nullptr`
-removes it) for the four layers `WIFI_RADIO`, `WIFI_IP`, `MQTT` and `ESP_NOW`.
+removes it) for the layers `WIFI_RADIO`, `WIFI_IP`, `MQTT`, `ESP_NOW` and `TCP`.
 It is called once per state change of a layer with the layer, the new and
 previous `ConnectivityState`, and `up`: the radio is `READY`, or the IP link,
 MQTT or ESP-NOW is `CONNECTED`. A layer that is not compiled in never reports.
@@ -286,3 +288,17 @@ once for a matching-generation gateway offline event. Repeated delivery is
 idempotent, and an older-generation offline event cannot invalidate a newer
 online generation. LastWill payload is an exact byte array; consumers must not
 reinterpret it as text.
+
+## TCP link to a gateway
+
+`NM_NETWORK_TCP 1` lets a board with an IP link join through a gateway instead of the broker
+(wire format: [tcp.md](../../spec/links/tcp.md)). It frees an ESP-NOW place at the gateway.
+
+- Needs `NM_ESPNOW_PSK` in `creds.h`: one network key for both links.
+- Off until told where the gateway is: `CONFIG SET nightmare:connection:tcp_host <address>`, then
+  `NETWORK TCP ENABLE`. `NM_TCP_GATEWAY_HOST` and `NM_TCP_AUTO` are the first boot's defaults.
+- While enabled and connected it comes first in the `AUTO` order: TCP, ESP-NOW, MQTT. A saved
+  preference still wins, so a board that prefers MQTT needs `NETWORK TRANSPORT SET TCP`.
+- It holds the Last Will only while it is the transport, as ESP-NOW does.
+- One message is at most 8192 bytes, topic included. A larger manifest is not published over it.
+- It reconnects by itself, 2 to 30 s apart, or after the time the gateway asked for.

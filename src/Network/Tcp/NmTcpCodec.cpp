@@ -7,7 +7,7 @@
 #endif
 
 #include "NmTcpCodec.h"
-#if NM_GATEWAY_TCP
+#if NM_GATEWAY_TCP || NM_NETWORK_TCP
 #include <Core/Crypto.h>
 #if !NM_CRYPTO_PSA
 #include <mbedtls/gcm.h>
@@ -414,4 +414,4 @@ bool validPublishTopic(const char *topic, size_t length)
 }
 }
 
-#endif // NM_GATEWAY_TCP
+#endif // NM_GATEWAY_TCP || NM_NETWORK_TCP

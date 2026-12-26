@@ -22,7 +22,9 @@ enum class ConnectionType : uint8_t
     ESP_NOW = 3,
     // A gateway's own broker (NM_ENABLE_GATEWAY): the gateway as a device
     // publishes to its ESP-NOW subscribers and its MQTT uplink at once.
-    GATEWAY = 4
+    GATEWAY = 4,
+    // The encrypted TCP link to a gateway.
+    TCP = 5
 };
 
 enum class MqttProfile : uint8_t
@@ -62,7 +64,7 @@ struct ReceivedMessage
 using MessageHandler = void (*)(const ReceivedMessage &message);
 using ConnectHandler = void (*)();
 
-// The four layers whose state an application can follow, bottom to top. A layer
+// The layers whose state an application can follow, bottom to top. A layer
 // that is not compiled in (see the NM_ENABLE_* / NM_NETWORK_* switches) never
 // reports.
 enum class NetworkLayer : uint8_t
@@ -70,7 +72,8 @@ enum class NetworkLayer : uint8_t
     WIFI_RADIO, // the Wi-Fi driver is started; enough for ESP-NOW
     WIFI_IP,    // the station joined an AP and has an address
     MQTT,       // the MQTT service
-    ESP_NOW     // the ESP-NOW service
+    ESP_NOW,    // the ESP-NOW service
+    TCP         // the TCP link to a gateway
 };
 
 // One state change of one layer. Lives on the caller's stack: copy what you need.

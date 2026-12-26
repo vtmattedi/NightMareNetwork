@@ -29,6 +29,9 @@
 #include <Network/EspNow/NmEspNowConnection.h>
 #include <Network/EspNow/EspNowClient.h>
 #endif
+#if NM_NETWORK_TCP
+#include <Network/Tcp/NmTcpConnection.h>
+#endif
 #if NM_ENABLE_GATEWAY
 #include <Gateway/GatewayNode.h>
 #endif
@@ -54,6 +57,8 @@ namespace NightMare
             return ConnectionType::MQTT;
 #elif NM_NETWORK_ESPNOW
             return ConnectionType::ESP_NOW;
+#elif NM_NETWORK_TCP
+            return ConnectionType::TCP;
 #else
             return ConnectionType::AUTO;
 #endif
@@ -61,7 +66,7 @@ namespace NightMare
     }
     //@NightMare:Config Preferred Connection
     // Routing intent only. It never enables or disables a connectivity service.
-    // AUTO uses the base order: ESP-NOW, MQTT.
+    // AUTO uses the base order: TCP, ESP-NOW, MQTT.
     Config<int> preferredConnection("nightmare:connection:preferred_connection",
                                     static_cast<int>(defaultConnection()));
 
@@ -74,7 +79,7 @@ namespace NightMare
         std::atomic<ConnectHandler> applicationConnectHandler{nullptr};
         std::atomic<NetworkStatusHandler> applicationNetworkStatusHandler{nullptr};
         std::atomic<MessageHandler> applicationMessageHandler{nullptr};
-        constexpr size_t NetworkLayerCount = 4;
+        constexpr size_t NetworkLayerCount = 5;
         // Last state reported per layer. STOPPED is 0, the state every layer starts in.
         std::atomic<uint8_t> lastLayerState[NetworkLayerCount] = {};
 
@@ -86,6 +91,7 @@ namespace NightMare
         std::vector<std::string> transportFilters;
         std::vector<std::string> mqttFilters;
         std::vector<std::string> espNowFilters;
+        std::vector<std::string> tcpFilters;
         // Absolute filters (SubscribeGlobal): MQTT only, installed on every MQTT connect.
         std::vector<std::string> globalFilters;
 
@@ -102,6 +108,7 @@ namespace NightMare
             {
             case ConnectionType::MQTT: return &mqttFilters;
             case ConnectionType::ESP_NOW: return &espNowFilters;
+            case ConnectionType::TCP: return &tcpFilters;
             case ConnectionType::GATEWAY:
             case ConnectionType::AUTO: break;
             }
@@ -198,6 +205,12 @@ namespace NightMare
 #else
                 return false;
 #endif
+            case ConnectionType::TCP:
+#if NM_NETWORK_TCP
+                return Tcp_enabled() && Tcp_state() == ConnectivityState::CONNECTED;
+#else
+                return false;
+#endif
             case ConnectionType::GATEWAY:
 #if NM_ENABLE_GATEWAY
                 return GatewayNode::started();
@@ -224,6 +237,12 @@ namespace NightMare
             case ConnectionType::ESP_NOW:
 #if NM_NETWORK_ESPNOW
                 return NmEspNowConnection::publish(topic, payload, length, retained);
+#else
+                return false;
+#endif
+            case ConnectionType::TCP:
+#if NM_NETWORK_TCP
+                return NmTcpConnection::publish(topic, payload, length, retained);
 #else
                 return false;
 #endif
@@ -255,6 +274,12 @@ namespace NightMare
 #else
                 return false;
 #endif
+            case ConnectionType::TCP:
+#if NM_NETWORK_TCP
+                return NmTcpConnection::subscribe(topicFilter);
+#else
+                return false;
+#endif
             case ConnectionType::GATEWAY:
                 // The gateway's broker already sees every message.
                 return NM_ENABLE_GATEWAY != 0;
@@ -277,6 +302,12 @@ namespace NightMare
             case ConnectionType::ESP_NOW:
 #if NM_NETWORK_ESPNOW
                 return NmEspNowConnection::unsubscribe(topicFilter);
+#else
+                return false;
+#endif
+            case ConnectionType::TCP:
+#if NM_NETWORK_TCP
+                return NmTcpConnection::unsubscribe(topicFilter);
 #else
                 return false;
 #endif
@@ -477,6 +508,12 @@ namespace NightMare
 #else
                 break;
 #endif
+            case NetworkLayer::TCP:
+#if NM_NETWORK_TCP
+                return Tcp_state();
+#else
+                break;
+#endif
             }
             return ConnectivityState::STOPPED;
         }
@@ -559,6 +596,8 @@ namespace NightMare
                 return NM_ENABLE_MQTT != 0;
             case ConnectionType::ESP_NOW:
                 return NM_NETWORK_ESPNOW != 0;
+            case ConnectionType::TCP:
+                return NM_NETWORK_TCP != 0;
             case ConnectionType::GATEWAY:
                 return NM_ENABLE_GATEWAY != 0;
             case ConnectionType::AUTO:
@@ -665,6 +704,9 @@ namespace NightMare
 #if NM_NETWORK_ESPNOW
             NmEspNowConnection::onRoutingChanged();
 #endif
+#if NM_NETWORK_TCP
+            NmTcpConnection::onRoutingChanged();
+#endif
         }
 
         void activate(ConnectionType connection)
@@ -698,7 +740,8 @@ namespace NightMare
             activate(ResolveNetworkRoute(preference, current,
                                          transportUsable(ConnectionType::MQTT),
                                          transportUsable(ConnectionType::ESP_NOW),
-                                         routeEligible(ConnectionType::ESP_NOW)));
+                                         routeEligible(ConnectionType::ESP_NOW),
+                                         transportUsable(ConnectionType::TCP)));
         }
 
         // A write of preferredConnection runs its handler before the Config
@@ -953,6 +996,7 @@ namespace NightMare
         case NetworkLayer::WIFI_IP: return "WIFI_IP";
         case NetworkLayer::MQTT: return "MQTT";
         case NetworkLayer::ESP_NOW: return "ESP_NOW";
+        case NetworkLayer::TCP: return "TCP";
         }
         return "UNKNOWN";
     }
@@ -991,6 +1035,7 @@ namespace NightMare
         case ConnectionType::MQTT: return "MQTT";
         case ConnectionType::ESP_NOW: return "ESP_NOW";
         case ConnectionType::GATEWAY: return "GATEWAY";
+        case ConnectionType::TCP: return "TCP";
         }
         return "AUTO";
     }
@@ -1155,10 +1200,11 @@ namespace NightMare
 
     bool MqttMayHoldPresence()
     {
-        // MQTT gives up its Last Will only while ESP-NOW carries the traffic
+        // MQTT gives up its Last Will only while ESP-NOW or TCP carries the traffic
         // and would keep doing so: with MQTT preferred, MQTT takes the route
         // back as soon as it is usable, so it must already hold presence.
-        return !(selectedConnection == ConnectionType::ESP_NOW && transportConnected() &&
+        return !((selectedConnection == ConnectionType::ESP_NOW || selectedConnection == ConnectionType::TCP) &&
+                 transportConnected() &&
                  effectivePreference() != ConnectionType::MQTT);
     }
 
@@ -1242,6 +1288,10 @@ namespace NightMare
                 if (!gateway.empty())
                     route["gateway"] = gateway;
             }
+#endif
+#if NM_NETWORK_TCP
+            if (via == ConnectionType::TCP && !Tcp_gatewayId().empty())
+                route["gateway"] = Tcp_gatewayId();
 #endif
         }
         std::string payload;
