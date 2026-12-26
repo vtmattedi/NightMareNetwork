@@ -4,6 +4,10 @@
 #include <Gateway/EspNow/espDeviceManager.h>
 #include <Network/EspNow/NightMareEspNow/Auth.h>
 #include <Network/EspNow/NightMareEspNow/Radio.h>
+#include <Network/EspNow/NightMareEspNow/Seal.h>
+#if NM_GATEWAY_TCP
+#include <Gateway/Tcp/tcpIngress.h>
+#endif
 #include <Gateway/EspNow/Reassembly.h>
 #include <Gateway/Broker/Topic.h>
 #include <Gateway/GatewayStats.h>
@@ -53,6 +57,7 @@ using NightMare::FrameCheck;
 using NightMare::FrameType;
 namespace Auth = NightMare::EspNowAuth;
 namespace Radio = NightMare::EspNowRadio;
+namespace Seal = NightMare::EspNowSeal;
 
 static const uint8_t BROADCAST_MAC[MacAddress::Length] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 // Copied in by espBroker_init(); the caller's buffer may go away after that.
@@ -127,15 +132,50 @@ static esp_now_peer_info_t peerInfo(const MacAddress &mac)
     return peer;
 }
 
+// ESP-NOW needs a peer entry to send to an address, and has 20 of them. Sealed
+// sessions and handshakes take one only when they are sent something; the least
+// recently used of these gives way when the table is full. Peers the radio
+// encrypts (older firmware) and the broadcast one are not in this list and stay.
+static std::vector<MacAddress> s_passingPeers; // least recently used first
+
+static void forgetPassing(const MacAddress &mac)
+{
+    s_passingPeers.erase(std::remove(s_passingPeers.begin(), s_passingPeers.end(), mac), s_passingPeers.end());
+}
+
 static bool peerAdd(const MacAddress &mac)
 {
     esp_now_peer_info_t peer = peerInfo(mac);
     // A peer left over from an earlier session is turned back to plaintext.
     // Asking first avoids esp_now_add_peer() logging "Peer exists" every time.
-    const esp_err_t err = esp_now_is_peer_exist(mac.bytes) ? esp_now_mod_peer(&peer) : esp_now_add_peer(&peer);
+    esp_err_t err = ESP_OK;
+    if (esp_now_is_peer_exist(mac.bytes))
+        err = esp_now_mod_peer(&peer);
+    else
+        while ((err = esp_now_add_peer(&peer)) == ESP_ERR_ESPNOW_FULL && !s_passingPeers.empty())
+        {
+            esp_now_del_peer(s_passingPeers.front().bytes);
+            s_passingPeers.erase(s_passingPeers.begin());
+        }
+    forgetPassing(mac);
     if (err != ESP_OK)
+    {
         LOG_ERROR(TAG, "Peer %s: %s", mac.toString().c_str(), esp_err_to_name(err));
-    return err == ESP_OK;
+        return false;
+    }
+    s_passingPeers.push_back(mac);
+    return true;
+}
+
+// Before every unicast.
+static bool peerReady(const MacAddress &mac)
+{
+    if (!esp_now_is_peer_exist(mac.bytes))
+        return peerAdd(mac);
+    const auto known = std::find(s_passingPeers.begin(), s_passingPeers.end(), mac);
+    if (known != s_passingPeers.end())
+        std::rotate(known, known + 1, s_passingPeers.end());
+    return true;
 }
 
 static bool peerSecure(const MacAddress &mac, const uint8_t *lmk)
@@ -147,11 +187,14 @@ static bool peerSecure(const MacAddress &mac, const uint8_t *lmk)
     Auth::wipe(peer.lmk, sizeof(peer.lmk));
     if (err != ESP_OK)
         LOG_ERROR(TAG, "Encrypting peer %s: %s", mac.toString().c_str(), esp_err_to_name(err));
+    else
+        forgetPassing(mac); // it holds a key now: it stays
     return err == ESP_OK;
 }
 
 static void peerRemove(const MacAddress &mac)
 {
+    forgetPassing(mac);
     esp_now_del_peer(mac.bytes);
 }
 
@@ -226,11 +269,23 @@ static void recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int le
 
 // Every esp_now_send() in this file funnels through here: ESP-NOW only accepts
 // one transmission in flight at a time, so every caller has to wait for the
-// radio. Whether it goes out encrypted is the peer's setting, not the frame's.
-static bool sendRawFrame(const uint8_t *mac, const Frame &frame)
+// radio. What belongs to a sealed session is sealed here; for older firmware the
+// radio encrypts it, because of its peer.
+static bool sendRawFrame(const uint8_t *mac, const Frame &plain)
 {
-    if (frame.header.length > NightMare::MaxFrameDataSize)
+    if (plain.header.length > NightMare::MaxFrameDataSize)
         return false;
+    Frame frame = plain;
+    const bool unicast = memcmp(mac, BROADCAST_MAC, MacAddress::Length) != 0;
+    if (unicast)
+    {
+        Device *device = s_devices.sessionByLink(MacAddress(mac));
+        if (device != NULL && device->sealed() && frame.header.cid == device->cid() &&
+            (FrameType)frame.header.type != FrameType::CONNACK && !device->sealer().seal(frame))
+            return false;
+        if (!peerReady(MacAddress(mac)))
+            return false;
+    }
 
     // One frame in flight on the radio, whether the gateway or the client side
     // sends it, so the completion below is ours.
@@ -253,7 +308,7 @@ static bool sendRawFrame(const uint8_t *mac, const Frame &frame)
     const bool done = xSemaphoreTake(s_sendDone, pdMS_TO_TICKS(SEND_TIMEOUT_MS)) == pdTRUE;
 
     // A unicast that was ACKed doubles as a ping: how long the round trip took.
-    if (done && s_sendOk.load(std::memory_order_relaxed) && memcmp(mac, BROADCAST_MAC, MacAddress::Length) != 0)
+    if (done && s_sendOk.load(std::memory_order_relaxed) && unicast)
     {
         Device *device = s_devices.sessionByLink(MacAddress(mac));
         const uint64_t doneUs = s_sendDoneUs.load(std::memory_order_relaxed);
@@ -311,7 +366,7 @@ bool espBroker_sendMessage(const Device *device, const NightMare::Message &messa
     if (raw.empty())
         return false;
 
-    const size_t dataSize = NightMare::MaxFrameDataSize;
+    const size_t dataSize = device->sealed() ? Seal::MaxData : NightMare::MaxFrameDataSize;
     const size_t totalFrames = (raw.size() + dataSize - 1) / dataSize;
     if (totalFrames == 0 || totalFrames > UINT8_MAX) // the header's fragment fields
         return false;
@@ -360,6 +415,23 @@ bool espBroker_broadcastMessage(const NightMare::Message &message, const Device 
 }
 
 // --- Handshake ---------------------------------------------------------------
+
+static std::atomic<bool> s_acceptRadioEncryption{true};
+
+void espBroker_acceptRadioEncryption(bool accept)
+{
+    s_acceptRadioEncryption.store(accept, std::memory_order_relaxed);
+}
+
+// Clients of this gateway on its other links: all of them share one limit.
+static size_t clientsElsewhere()
+{
+#if NM_GATEWAY_TCP
+    return tcpIngress_sessionCount();
+#else
+    return 0;
+#endif
+}
 
 static Auth::HandshakeContext handshakeContext(const espDeviceManager::PendingHandshake &pending)
 {
@@ -423,7 +495,15 @@ static void handleConnect(const MacAddress &mac, const Frame &frame)
     uint16_t capabilities = 0;
     if (!acceptConnect(mac, frame, clientMac, clientNonce, capabilities))
         return;
-    if (s_devices.full(clientMac))
+    const bool sealed = (capabilities & NightMare::CAPABILITY_SEALED) != 0;
+    if (!sealed && !s_acceptRadioEncryption.load(std::memory_order_relaxed))
+    {
+        LOG_WARNING(TAG, "%s uses the old encryption, which this gateway is set to refuse: update its firmware",
+                    mac.toString().c_str());
+        sendBusy(mac, frame.header.messageId, NightMare::LinkReason::UNSPECIFIED, FULL_RETRY_AFTER_S);
+        return;
+    }
+    if (s_devices.full(clientMac, sealed, clientsElsewhere()))
     {
         LOG_WARNING(TAG, "Session table full, telling %s we are busy", mac.toString().c_str());
         sendBusy(mac, frame.header.messageId, NightMare::LinkReason::SESSIONS_FULL, FULL_RETRY_AFTER_S);
@@ -468,15 +548,23 @@ static void handleAuth(const MacAddress &mac, const Frame &frame)
         return;
     }
 
+    const bool sealed = (pending->capabilities & NightMare::CAPABILITY_SEALED) != 0;
     uint8_t lmk[Auth::LmkSize];
+    uint8_t up[Seal::KeySize];
+    uint8_t down[Seal::KeySize];
     uint8_t byeKey[Auth::GoodbyeKeySize];
     const bool keysOk = Auth::sessionLmk(s_psk, s_pskLength, context, lmk) &&
+                        Seal::deriveKeys(s_psk, s_pskLength, context, up, down) &&
                         Auth::goodbyeKey(s_psk, s_pskLength, context, byeKey);
     Auth::wipe(&context, sizeof(context));
     // The last free session may have gone to someone else since the CONNECT.
-    if (keysOk && s_devices.full(pending->clientMac))
+    if (keysOk && s_devices.full(pending->clientMac, sealed, clientsElsewhere()))
         sendBusy(mac, frame.header.messageId, NightMare::LinkReason::SESSIONS_FULL, FULL_RETRY_AFTER_S);
-    Device *device = keysOk ? s_devices.completeHandshake(mac, nowMs()) : NULL;
+    Device *device = keysOk ? s_devices.completeHandshake(mac, nowMs(), sealed, clientsElsewhere()) : NULL;
+    if (device != NULL && sealed)
+        device->setSealKeys(down, up);
+    Auth::wipe(up, sizeof(up));
+    Auth::wipe(down, sizeof(down));
     if (device == NULL)
     {
         Auth::wipe(lmk, sizeof(lmk));
@@ -489,9 +577,12 @@ static void handleAuth(const MacAddress &mac, const Frame &frame)
 
     // CONNACK is the last plaintext frame, so it goes out before the peer is
     // encrypted. The client's encrypted PING that follows finishes the session.
-    const NightMare::ConnAckPayload ack{0, HEARTBEAT_MS};
+    // A sealed session has no peer to encrypt: its keys are already in place.
+    const NightMare::ConnAckPayload ack{sealed ? (uint16_t)NightMare::CAPABILITY_SEALED : (uint16_t)0, HEARTBEAT_MS};
     const bool sent = sendTo(mac, FrameType::CONNACK, frame.header.messageId, device->cid(), &ack, sizeof(ack));
-    if (sent)
+    if (sent && sealed)
+        device->setState(SessionState::SECURING);
+    else if (sent)
         s_devices.secureSession(*device, lmk);
     Auth::wipe(lmk, sizeof(lmk));
     if (!sent)
@@ -535,7 +626,7 @@ static void handleSessionFrame(Device *device, const Frame &frame)
     case FrameType::PING:
         if (device->state() == SessionState::SECURING)
         {
-            // It arrived decrypted with the session LMK: both ends hold the same key.
+            // It arrived under the session key: both ends hold the same one.
             device->setState(SessionState::CONNECTED);
             LOG(TAG, "client connected: %s cid=%u", device->label().c_str(), (unsigned)device->cid());
         }
@@ -642,14 +733,29 @@ static void handlePacket(const RxPacket &packet)
         gwCount(g_gatewayStats.invalidFrames);
         // Only a sender with a live session is worth answering; anyone else
         // could be an old-protocol device, noise, or an unproven handshake.
+        // A sealed session never sends one: whatever this was, it is not from it.
         const Device *device = s_devices.sessionFor(clientMac);
-        if (device != NULL && !device->isSuspended())
+        if (device != NULL && !device->sealed() && !device->isSuspended())
         {
             LOG_WARNING(TAG, "Invalid frame from session %u: %s", device->cid(), NightMare::frameCheckName(check));
             const bool version = check == FrameCheck::UNSUPPORTED_FRAMING || check == FrameCheck::UNSUPPORTED_PROTOCOL ||
                                  check == FrameCheck::UNSUPPORTED_TYPE; // FORWARD: relaying is not built
             sendError(mac, device->cid(), 0, version ? ErrorCode::UNSUPPORTED_VERSION : ErrorCode::INVALID_FRAME);
         }
+        return;
+    }
+
+    // A sealed session speaks only sealed, and nobody else does. What fails here is
+    // forged, repeated or from an earlier session, and leaves no trace.
+    Device *owner = s_devices.sessionFor(clientMac);
+    const bool ownerSealed = owner != NULL && owner->sealed();
+    if (NightMare::isSealed(frame.header)
+            ? !ownerSealed || frame.header.cid != owner->cid() || !owner->opener().open(frame) ||
+                  NightMare::validateFrame((const uint8_t *)&frame, NightMare::frameSize(frame)) != FrameCheck::OK
+            : ownerSealed && frame.header.cid != 0)
+    {
+        s_ignoredFrames++;
+        gwCount(g_gatewayStats.ignoredFrames);
         return;
     }
 
@@ -902,7 +1008,7 @@ static void sendGoodbye(const Device &device, NightMare::LinkReason reason, uint
         !Auth::goodbyeTag(device.goodbyeKey(), device.cid(), goodbye.reason, retryAfterS, tag))
         return;
     memcpy(goodbye.tag, tag, sizeof(tag));
-    // One id for every repeat. The peer is still encrypted, so this is too.
+    // One id for every repeat. Encrypted like any session frame.
     const uint16_t messageId = newMessageId();
     for (int attempt = 0; attempt < GOODBYE_SENDS; attempt++)
     {
@@ -961,6 +1067,7 @@ void espBroker_shutdown(NightMare::LinkReason reason, uint16_t retryAfterS)
     }
     s_devices.removeAllPeers();
     s_devices.reset();
+    s_passingPeers.clear();
     answerBusyWhileClosing(reason, retryAfterS);
 
     // Deinit drops every peer when the gateway was the radio's only user. Wi-Fi

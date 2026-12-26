@@ -27,6 +27,8 @@ namespace NightMare
     {
         V1 = 0, // 250-byte ESP-NOW payload
         V2 = 1, // 1470-byte ESP-NOW payload -- capability only, not sent or accepted yet
+        // 2 is taken by the TCP link.
+        SEALED = 3, // V1 size, session data encrypted by us: see Seal.h
     };
 
     constexpr uint8_t makeVersion(uint8_t espNowVersion, uint8_t nmVersion)
@@ -123,6 +125,8 @@ namespace NightMare
     {
         CAPABILITY_FRAME_V2 = 1u << 0,
         CAPABILITY_RELAY = 1u << 1, // reserved: the peer can carry FORWARD frames for others
+        // CONNECT: this client seals its session (Seal.h). CONNACK: so do we.
+        CAPABILITY_SEALED = 1u << 2,
     };
 
     struct ConnectPayload // NM protocol 0, client -> gateway, cid 0
@@ -229,6 +233,13 @@ namespace NightMare
 
     const char *frameTypeName(uint8_t type);
     const char *frameCheckName(FrameCheck check);
+
+    // A sealed frame that passes validateFrame() has only a plausible header. Its
+    // data means nothing until EspNowSeal::Opener has opened it.
+    inline bool isSealed(const FrameHeader &header)
+    {
+        return espNowVersion(header.version) == static_cast<uint8_t>(EspNowFrameVersion::SEALED);
+    }
 
     // Every received packet goes through this before anything reads its payload.
     FrameCheck validateFrame(const uint8_t *data, size_t length);

@@ -1,6 +1,7 @@
 // The real ESP-NOW client (EspNowClient.cpp) against the real gateway broker
 // (espBroker.cpp) on a PC, over a fake radio with a clock the test moves. What
 // is checked here is how a link ends: the goodbye, BUSY, and who may send them.
+// Also sealed sessions, old firmware next to new, and the radio's table of peers.
 // The radio's own encryption is not modelled.
 //
 // Built and run by run.py.
@@ -14,7 +15,9 @@
 #include <Gateway/GatewayState.h>
 #include <Gateway/HardwareTrace.h>
 #include <Gateway/Uplink/espNowUplink.h>
+#include <algorithm>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -91,8 +94,76 @@ SendScope::SendScope(Role role) { s_sender = static_cast<int>(role); }
 SendScope::~SendScope() {}
 }
 
+// The peer table of one radio: 20 entries, 17 of them encrypted. The client and
+// the gateway each have their own; the client's is not modelled.
+struct Peer
+{
+    uint8_t mac[6];
+    bool encrypt;
+};
+static std::vector<Peer> s_peers;
+static size_t s_mostPeers = 0;
+static bool s_sentWithoutPeer = false;
+
+static Peer *findPeer(const uint8_t *mac)
+{
+    for (Peer &peer : s_peers)
+        if (memcmp(peer.mac, mac, 6) == 0)
+            return &peer;
+    return nullptr;
+}
+static bool isGateway(const uint8_t *mac) { return memcmp(mac, GatewayMac, 6) == 0; }
+static size_t encryptedPeers()
+{
+    size_t count = 0;
+    for (const Peer &peer : s_peers)
+        count += peer.encrypt ? 1 : 0;
+    return count;
+}
+bool esp_now_is_peer_exist(const uint8_t *mac) { return findPeer(mac) != nullptr; }
+esp_err_t esp_now_add_peer(const esp_now_peer_info_t *peer)
+{
+    if (isGateway(peer->peer_addr))
+        return ESP_OK;
+    if (findPeer(peer->peer_addr) != nullptr)
+        return ESP_ERR_ESPNOW_EXIST;
+    if (s_peers.size() >= 19) // and the broadcast one
+        return ESP_ERR_ESPNOW_FULL;
+    Peer entry;
+    memcpy(entry.mac, peer->peer_addr, 6);
+    entry.encrypt = peer->encrypt;
+    s_peers.push_back(entry);
+    s_mostPeers = std::max(s_mostPeers, s_peers.size());
+    return ESP_OK;
+}
+esp_err_t esp_now_mod_peer(const esp_now_peer_info_t *peer)
+{
+    if (isGateway(peer->peer_addr))
+        return ESP_OK;
+    Peer *entry = findPeer(peer->peer_addr);
+    if (entry == nullptr)
+        return ESP_ERR_ESPNOW_NOT_FOUND;
+    if (peer->encrypt && !entry->encrypt && encryptedPeers() >= 17)
+        return ESP_ERR_ESPNOW_FULL;
+    entry->encrypt = peer->encrypt;
+    return ESP_OK;
+}
+esp_err_t esp_now_del_peer(const uint8_t *mac)
+{
+    for (size_t i = 0; i < s_peers.size(); ++i)
+        if (memcmp(s_peers[i].mac, mac, 6) == 0)
+        {
+            s_peers.erase(s_peers.begin() + i);
+            return ESP_OK;
+        }
+    return ESP_ERR_ESPNOW_NOT_FOUND;
+}
+
 esp_err_t esp_now_send(const uint8_t *mac, const uint8_t *data, size_t length)
 {
+    static const uint8_t everyone[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    if (!isGateway(mac) && memcmp(mac, everyone, 6) != 0 && findPeer(mac) == nullptr)
+        s_sentWithoutPeer = true;
     Packet packet;
     packet.fromGateway = s_sender == static_cast<int>(EspNowRadio::Role::Gateway);
     memcpy(packet.to, mac, 6);
@@ -369,7 +440,7 @@ static void testGoodbye()
     CHECK(s_published.size() == 1); // once
 
     const Packet *goodbye = lastFromGateway(FrameType::DISCONNECT);
-    CHECK(goodbye != nullptr && goodbye->bytes.size() == FrameHeaderSize + sizeof(GoodbyePayload));
+    CHECK(goodbye != nullptr && goodbye->bytes.size() == FrameHeaderSize + sizeof(GoodbyePayload) + EspNowSeal::Overhead);
     const std::vector<uint8_t> captured = goodbye != nullptr ? goodbye->bytes : std::vector<uint8_t>();
     // The client leaves at once: no heartbeat has to be missed.
     deliverAir();
@@ -453,50 +524,207 @@ static void testBusyFromStranger()
     connectClient();
 }
 
-// A device that only does the handshake, to fill the session table.
-static bool fakeDevice(uint8_t number)
+// A device made of its frames alone, with old or with current firmware.
+struct FakeDevice
 {
-    const uint8_t mac[6] = {0x02, 0, 0, 0, 1, number};
-    ConnectPayloadV1 connect{};
-    connect.clientNonce = 1000u + number;
-    connect.nsTag = Client::nsTag;
-    memcpy(connect.clientMac, mac, 6);
-    const Frame hello = build(FrameType::CONNECT, 100, 0, connect);
-    s_air.clear();
-    receive(1, mac, reinterpret_cast<const uint8_t *>(&hello), frameSize(hello));
-    espBroker_process();
-    const Packet *challenge = lastFromGateway(FrameType::CHALLENGE);
-    if (challenge == nullptr || memcmp(challenge->to, mac, 6) != 0)
+    uint8_t mac[6] = {0x02, 0, 0, 0, 1, 0};
+    bool sealed;
+    uint16_t cid = 0;
+    EspNowSeal::Sealer sealer;
+    EspNowSeal::Opener opener;
+
+    FakeDevice(uint8_t number, bool sealedSession) : sealed(sealedSession) { mac[5] = number; }
+
+    void send(Frame frame)
+    {
+        if (sealed && frame.header.cid != 0)
+            CHECK(sealer.seal(frame));
+        receive(1, mac, reinterpret_cast<const uint8_t *>(&frame), frameSize(frame));
+        espBroker_process();
+    }
+    // The newest frame sent to this device, opened if need be.
+    bool last(FrameType type, Frame &out)
+    {
+        for (size_t i = s_history.size(); i-- > 0;)
+        {
+            const Packet &packet = s_history[i];
+            if (!packet.fromGateway || memcmp(packet.to, mac, 6) != 0 || packet.bytes[3] != static_cast<uint8_t>(type))
+                continue;
+            if (decodeFrame(out, packet.bytes.data(), packet.bytes.size()) != FrameCheck::OK)
+                return false;
+            return !isSealed(out.header) || opener.open(out);
+        }
         return false;
-    ChallengePayload payload;
-    memcpy(&payload, challenge->bytes.data() + FrameHeaderSize, sizeof(payload));
+    }
+    bool join()
+    {
+        ConnectPayloadV1 connect{};
+        connect.clientNonce = 1000u + mac[5];
+        connect.capabilities = sealed ? CAPABILITY_SEALED : 0;
+        connect.nsTag = Client::nsTag;
+        memcpy(connect.clientMac, mac, 6);
+        s_history.clear();
+        send(build(FrameType::CONNECT, 100, 0, connect));
+        Frame answer{};
+        if (!last(FrameType::CHALLENGE, answer))
+            return false;
+        ChallengePayload challenge;
+        memcpy(&challenge, answer.data, sizeof(challenge));
+        EspNowAuth::HandshakeContext context{};
+        EspNowAuth::setNamespace(context, "home", 4);
+        memcpy(context.clientMac, mac, 6);
+        memcpy(context.gatewayMac, GatewayMac, 6);
+        context.clientNonce = connect.clientNonce;
+        context.gatewayNonce = challenge.gatewayNonce;
+        AuthPayload auth{};
+        CHECK(EspNowAuth::authProof(Key, sizeof(Key) - 1, context, auth.proof));
+        send(build(FrameType::AUTH, 101, 0, auth));
+        if (!last(FrameType::CONNACK, answer))
+            return false;
+        ConnAckPayload ack;
+        memcpy(&ack, answer.data, sizeof(ack));
+        CHECK(((ack.capabilities & CAPABILITY_SEALED) != 0) == sealed);
+        cid = answer.header.cid;
+        uint8_t up[32], down[32];
+        CHECK(EspNowSeal::deriveKeys(Key, sizeof(Key) - 1, context, up, down));
+        sealer.init(up);
+        opener.init(down);
+        send(buildEmpty(FrameType::PING, 102, cid));
+        return last(FrameType::PONG, answer) && answer.header.messageId == 102;
+    }
+    void subscribe(const char *filter)
+    {
+        Frame frame{};
+        CHECK(makeFrame(frame, FrameType::SUBSCRIBE, 103, cid, filter, strlen(filter)));
+        send(frame);
+        Frame ack{};
+        CHECK(last(FrameType::ACK, ack));
+    }
+    Frame message(uint16_t id, const std::string &topic, const std::string &payload)
+    {
+        const std::string raw = std::string(1, static_cast<char>(topic.size())) + topic + payload;
+        Frame frame{};
+        CHECK(makeFrame(frame, FrameType::MESSAGE, id, cid, raw.data(), raw.size()));
+        return frame;
+    }
+};
+
+static bool contains(const std::vector<std::string> &list, const std::string &entry)
+{
+    for (const std::string &item : list)
+        if (item == entry)
+            return true;
+    return false;
+}
+
+static Message text(const std::string &topic, const std::string &payload, bool retained = false)
+{
+    return Message::fromTopicAndPayload(topic, std::vector<uint8_t>(payload.begin(), payload.end()), retained);
+}
+
+static void testSeal()
+{
     EspNowAuth::HandshakeContext context{};
     EspNowAuth::setNamespace(context, "home", 4);
-    memcpy(context.clientMac, mac, 6);
-    memcpy(context.gatewayMac, GatewayMac, 6);
-    context.clientNonce = connect.clientNonce;
-    context.gatewayNonce = payload.gatewayNonce;
-    AuthPayload auth{};
-    if (!EspNowAuth::authProof(Key, sizeof(Key) - 1, context, auth.proof))
-        return false;
-    const Frame proof = build(FrameType::AUTH, 101, 0, auth);
-    s_air.clear();
-    receive(1, mac, reinterpret_cast<const uint8_t *>(&proof), frameSize(proof));
-    espBroker_process();
-    const bool accepted = !s_air.empty() && s_air.back().bytes[3] == static_cast<uint8_t>(FrameType::CONNACK);
-    s_air.clear();
-    return accepted;
+    uint8_t up[32], down[32], lmk[16];
+    CHECK(EspNowSeal::deriveKeys(Key, sizeof(Key) - 1, context, up, down));
+    CHECK(EspNowAuth::sessionLmk(Key, sizeof(Key) - 1, context, lmk));
+    CHECK(memcmp(up, down, 32) != 0 && memcmp(up, lmk, 16) != 0);
+    EspNowSeal::Sealer sealer;
+    EspNowSeal::Opener opener;
+    Frame frame = buildEmpty(FrameType::PING, 1, 5);
+    CHECK(!sealer.seal(frame) && !opener.open(frame)); // no keys yet
+    sealer.init(up);
+    opener.init(up);
+
+    const std::string longest(EspNowSeal::MaxData, 'x');
+    Frame big{};
+    CHECK(makeFrame(big, FrameType::MESSAGE, 2, 5, longest.data(), longest.size(), 1, 3));
+    CHECK(sealer.seal(big) && frameSize(big) == MaxPacketSizeV1);
+    CHECK(memmem(&big, sizeof(big), "xxxx", 4) == nullptr);
+    CHECK(validateFrame(reinterpret_cast<const uint8_t *>(&big), frameSize(big)) == FrameCheck::OK);
+    // Any changed bit is noticed, in the header too.
+    for (size_t bit = 0; bit < 8 * frameSize(big); ++bit)
+    {
+        Frame altered = big;
+        reinterpret_cast<uint8_t *>(&altered)[bit / 8] ^= static_cast<uint8_t>(1u << (bit % 8));
+        if (opener.open(altered))
+            CHECK(!"an altered frame was accepted");
+    }
+    Frame copy = big;
+    CHECK(opener.open(copy) && copy.header.length == longest.size() && copy.header.frameIndex == 1);
+    CHECK(memcmp(copy.data, longest.data(), longest.size()) == 0 && !isSealed(copy.header));
+    copy = big;
+    CHECK(!opener.open(copy)); // once
+    Frame tooBig{};
+    CHECK(makeFrame(tooBig, FrameType::MESSAGE, 2, 5, (longest + "x").data(), longest.size() + 1));
+    CHECK(!sealer.seal(tooBig));
+
+    // Late is fine, too late or twice is not.
+    std::vector<Frame> sent;
+    for (int i = 0; i < 70; ++i)
+    {
+        sent.push_back(buildEmpty(FrameType::PING, static_cast<uint16_t>(i), 5));
+        CHECK(sealer.seal(sent.back()));
+    }
+    const auto open = [&](int i) { Frame f = sent[i]; return opener.open(f); };
+    CHECK(open(69) && !open(69) && open(68) && !open(68) && open(6) && !open(6) && !open(5) && !open(0));
+    // The other direction's key does not open it.
+    opener.init(down);
+    CHECK(!open(10));
 }
 
 static void testSessionsFull()
 {
     closeAndForget();
     startGateway();
-    int filled = 0;
-    while (filled < 200 && fakeDevice(static_cast<uint8_t>(filled)))
-        ++filled;
-    CHECK(filled > 0 && filled < 200);
-    printf("session table holds %d\n", filled);
+    // Boards with old firmware: 16, as many as the radio can encrypt for.
+    std::vector<std::unique_ptr<FakeDevice>> devices;
+    int old = 0;
+    while (old < 200)
+    {
+        devices.push_back(std::make_unique<FakeDevice>(static_cast<uint8_t>(old), false));
+        if (!devices.back()->join())
+            break;
+        ++old;
+    }
+    devices.pop_back();
+    CHECK(old == 16 && encryptedPeers() == 16);
+    CHECK(lastFromGateway(FrameType::BUSY) != nullptr);
+    // The rest of the 64 have current firmware.
+    int current = 0;
+    while (current < 200)
+    {
+        devices.push_back(std::make_unique<FakeDevice>(static_cast<uint8_t>(100 + current), true));
+        if (!devices.back()->join())
+            break;
+        ++current;
+    }
+    devices.pop_back();
+    CHECK(old + current == NM_GATEWAY_MAX_CLIENTS);
+    printf("one gateway holds %d with old firmware and %d with current\n", old, current);
+
+    // Every one of them hears a message, through a table of 20 peers.
+    for (auto &device : devices)
+        device->subscribe("sherlock/#");
+    s_history.clear();
+    espBroker_broadcastMessage(text("sherlock/resource/led:power/state", "true"));
+    size_t heard = 0;
+    for (auto &device : devices)
+    {
+        Frame frame{};
+        if (device->last(FrameType::MESSAGE, frame) &&
+            memcmp(frame.data + 1, "sherlock/resource/led:power/statetrue", 37) == 0)
+            ++heard;
+    }
+    CHECK(heard == devices.size());
+    CHECK(encryptedPeers() == 16 && s_mostPeers <= 19 && !s_sentWithoutPeer);
+    // And each can still speak.
+    s_published.clear();
+    for (size_t i = 0; i < devices.size(); ++i)
+        devices[i]->send(devices[i]->message(static_cast<uint16_t>(200 + i), "n" + std::to_string(i) + "/x", "1"));
+    CHECK(s_published.size() == devices.size());
+
     s_air.clear();
     s_history.clear();
     Client::hs.deadlineUs = 0;
@@ -518,6 +746,117 @@ static void testSessionsFull()
     CHECK(Client::state() == Client::State::SEARCHING);
 }
 
+// What someone nearby can and cannot do to a sealed session.
+static void testSealedSession()
+{
+    closeAndForget();
+    startGateway();
+    connectClient();
+    s_history.clear();
+    s_published.clear();
+    CHECK(Client::subscribe("adler/#"));
+    CHECK(Client::publish("sherlock/resource/door/state", reinterpret_cast<const uint8_t *>("closed"), 6, true));
+    run(200);
+    CHECK(contains(s_published, "sherlock/resource/door/state=closed"));
+    // Nothing readable on the air.
+    for (const Packet &packet : s_history)
+        CHECK(memmem(packet.bytes.data(), packet.bytes.size(), "sherlock", 8) == nullptr &&
+              memmem(packet.bytes.data(), packet.bytes.size(), "adler", 5) == nullptr);
+
+    // A plain frame with the right address and session, to either side.
+    FakeDevice thief(0, true);
+    memcpy(thief.mac, ClientMac, 6);
+    thief.cid = Client::sessionId();
+    const Frame plain = thief.message(9, "sherlock/resource/door/state", "open");
+    s_published.clear();
+    receive(1, ClientMac, reinterpret_cast<const uint8_t *>(&plain), frameSize(plain));
+    espBroker_process();
+    CHECK(s_published.empty());
+    static int delivered;
+    delivered = 0;
+    Client::onMessage([](const char *, const uint8_t *, size_t, bool) { ++delivered; });
+    injectToClient(GatewayMac, thief.message(9, "adler/resource/fan/state", "on"));
+    const uint8_t code = static_cast<uint8_t>(ErrorCode::INVALID_SESSION);
+    Frame error{};
+    CHECK(makeFrame(error, FrameType::ERROR, 1, 0, &code, 1));
+    injectToClient(GatewayMac, error);
+    CHECK(delivered == 0 && Client::state() == Client::State::CONNECTED);
+
+    // Recorded and played again, to either side.
+    const std::vector<Packet> recorded = s_history;
+    for (const Packet &packet : recorded)
+        if (packet.bytes[4] != 0 || packet.bytes[5] != 0)
+            receive(packet.fromGateway ? 0 : 1, packet.fromGateway ? GatewayMac : ClientMac, packet.bytes.data(),
+                    packet.bytes.size());
+    espBroker_process();
+    runClient();
+    CHECK(s_published.empty() && delivered == 0);
+
+    // A spoofed CONNECT used to pause the session for five seconds.
+    ConnectPayloadV1 connect{};
+    connect.clientNonce = 1;
+    connect.nsTag = Client::nsTag;
+    memcpy(connect.clientMac, ClientMac, 6);
+    const Frame spoofed = build(FrameType::CONNECT, 1, 0, connect);
+    receive(1, ClientMac, reinterpret_cast<const uint8_t *>(&spoofed), frameSize(spoofed));
+    espBroker_process();
+    espBroker_broadcastMessage(text("adler/resource/fan/state", "on"));
+    run(200);
+    CHECK(delivered == 1);
+    CHECK(Client::publish("sherlock/x", nullptr, 0, false));
+    run(200);
+    CHECK(contains(s_published, "sherlock/x="));
+
+    // A long message takes several frames, and arrives whole.
+    std::string whole(5000, 'y');
+    s_published.clear();
+    CHECK(Client::publish("sherlock/long", reinterpret_cast<const uint8_t *>(whole.data()), whole.size(), false));
+    run(500);
+    CHECK(contains(s_published, "sherlock/long=" + whole));
+    static size_t longest;
+    longest = 0;
+    Client::onMessage([](const char *, const uint8_t *, size_t length, bool) { longest = length; });
+    espBroker_broadcastMessage(text("adler/long", std::string(4000, 'z')));
+    run(500);
+    CHECK(longest == 4000);
+    Client::onMessage(nullptr);
+}
+
+// Boards and gateways of different ages.
+static void testOldAndNew()
+{
+    // A gateway that cannot seal is refused, and left alone for a while.
+    closeAndForget();
+    startGateway();
+    Client::hs.deadlineUs = 0;
+    for (int i = 0; i < 20 && Client::state() != Client::State::AUTHENTICATING; ++i)
+    {
+        runClient();
+        deliverAir();
+        runClient();
+        espBroker_process();
+    }
+    CHECK(Client::state() == Client::State::AUTHENTICATING);
+    s_air.clear();
+    const ConnAckPayload old{0, 15000};
+    injectToClient(GatewayMac, build(FrameType::CONNACK, Client::hs.authId, 9, old));
+    CHECK(Client::state() == Client::State::SEARCHING && Client::sessionId() == 0);
+    CHECK(Client::gatewayBackoff.blocked(GatewayMac, s_nowUs));
+    Client::gatewayBackoff.clear();
+
+    // Once told to, the gateway refuses old boards, and only those.
+    FakeDevice before(1, false), after(2, true), late(3, false);
+    CHECK(before.join());
+    espBroker_acceptRadioEncryption(false);
+    CHECK(!late.join() && lastFromGateway(FrameType::BUSY) != nullptr);
+    CHECK(after.join());
+    espBroker_acceptRadioEncryption(true);
+    CHECK(late.join());
+    // A board that is updated takes over its own session.
+    FakeDevice updated(1, true);
+    CHECK(updated.join() && encryptedPeers() == 1);
+}
+
 static void testRestartReason()
 {
     closeAndForget();
@@ -535,19 +874,6 @@ static void testRestartReason()
     espBroker_shutdown(LinkReason::STOPPING, 10);
     espBroker_shutdown(LinkReason::STOPPING, 10);
     espBroker_publishWills();
-}
-
-static bool contains(const std::vector<std::string> &list, const std::string &entry)
-{
-    for (const std::string &item : list)
-        if (item == entry)
-            return true;
-    return false;
-}
-
-static Message text(const std::string &topic, const std::string &payload, bool retained = false)
-{
-    return Message::fromTopicAndPayload(topic, std::vector<uint8_t>(payload.begin(), payload.end()), retained);
 }
 
 // A gateway behind a gateway: the real uplink against the real broker.
@@ -650,6 +976,9 @@ int main()
     testGoodbye();
     testBusyWhileClosing();
     testBusyFromStranger();
+    testSeal();
+    testSealedSession();
+    testOldAndNew();
     testSessionsFull();
     testRestartReason();
     testGatewayUplink();

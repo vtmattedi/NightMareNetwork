@@ -29,6 +29,7 @@ SOURCES = [
     "Core/TopicFilter.cpp",
     "Network/EspNow/NightMareEspNow/Auth.cpp",
     "Network/EspNow/NightMareEspNow/Frame.cpp",
+    "Network/EspNow/NightMareEspNow/Seal.cpp",
     "Network/EspNow/NightMareEspNow/macAddress.cpp",
 ]
 

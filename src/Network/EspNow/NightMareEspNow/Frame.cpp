@@ -172,7 +172,8 @@ namespace NightMare
         memcpy(&header, data, FrameHeaderSize);
 
         // Only V1 has a runtime; V2 is advertised as a capability at most.
-        if (espNowVersion(header.version) != static_cast<uint8_t>(EspNowFrameVersion::V1))
+        const bool sealed = isSealed(header);
+        if (!sealed && espNowVersion(header.version) != static_cast<uint8_t>(EspNowFrameVersion::V1))
             return FrameCheck::UNSUPPORTED_FRAMING;
         if (nmProtocolVersion(header.version) != s_protocolVersion)
             return FrameCheck::UNSUPPORTED_PROTOCOL;
@@ -193,6 +194,14 @@ namespace NightMare
         if ((rule == CidRule::ZERO && header.cid != 0) ||
             (rule == CidRule::NONZERO && header.cid == 0))
             return FrameCheck::BAD_CID;
+
+        if (sealed)
+        {
+            // Counter and tag. Sizes are checked again once it is open.
+            const bool session = rule != CidRule::ZERO && type != FrameType::CONNACK && header.cid != 0;
+            return !session ? FrameCheck::BAD_CID
+                            : header.length < 20 ? FrameCheck::BAD_PAYLOAD : FrameCheck::OK;
+        }
 
         // A client's DISCONNECT is empty; a gateway's carries GoodbyePayload.
         if (type == FrameType::DISCONNECT && header.length != 0 && header.length != sizeof(GoodbyePayload))

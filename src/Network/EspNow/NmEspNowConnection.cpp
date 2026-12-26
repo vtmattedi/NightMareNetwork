@@ -4,6 +4,7 @@
 #include "NmEspNowConnection.h"
 #include "EspNowClient.h"
 
+#include <ArduinoJson.h>
 #include <Core/Config.h>
 #include <Core/DeviceIdentity.h>
 #include <Core/Logs.h>
@@ -106,10 +107,20 @@ void applyLastWill()
         NightMare::ConnectionDeviceStatusJson(false, NightMare::ConnectionType::ESP_NOW);
     if (offline != currentWill)
     {
+        // It has to fit one frame. With a long label or address the short form
+        // does: readers keep the rest from the online status.
+        JsonDocument shorter;
+        shorter["address"] = gDeviceIdentity.getDeviceName();
+        shorter["online"] = false;
+        std::string shortText;
+        serializeJson(shorter, shortText);
         const std::string willTopic = gDeviceIdentity.topic("status");
         if (NightMare::EspNowClient::setLastWill(willTopic.c_str(),
                                                  reinterpret_cast<const uint8_t *>(offline.c_str()),
-                                                 offline.length(), true))
+                                                 offline.length(), true) ||
+            NightMare::EspNowClient::setLastWill(willTopic.c_str(),
+                                                 reinterpret_cast<const uint8_t *>(shortText.c_str()),
+                                                 shortText.length(), true))
             currentWill = offline;
         else
             LOG_WARNING("ESPNOW", "Could not set the last will");

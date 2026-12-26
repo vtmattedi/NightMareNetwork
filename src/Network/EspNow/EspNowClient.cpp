@@ -6,6 +6,7 @@
 #include "NightMareEspNow/Frame.h"
 #include "NightMareEspNow/GatewayBackoff.h"
 #include "NightMareEspNow/Radio.h"
+#include "NightMareEspNow/Seal.h"
 #include "Core/Logs.h"
 #include "Core/DeviceIdentity.h"
 #include "../WiFiRadio/NmStaLink.h"
@@ -109,13 +110,17 @@ namespace NightMare::EspNowClient
             uint8_t missed = 0;
             uint8_t failures = 0;
             uint32_t heartbeatMs = 0;
-            bool peerEncrypted = false;
             uint64_t deadlineUs = 0;
             uint64_t backoffUntilUs = 0;
             // Checks that a DISCONNECT comes from the gateway of this session.
             uint8_t byeKey[Auth::GoodbyeKeySize] = {};
             bool byeKeySet = false;
         } hs;
+
+        // Session frames are encrypted here, not by the radio. The sealer belongs
+        // to whoever holds sendMutex, the opener to the client task.
+        EspNowSeal::Sealer sealer;
+        EspNowSeal::Opener opener;
 
         // Gateways that said they are busy or going away. Client task only.
         GatewayBackoff gatewayBackoff;
@@ -131,7 +136,7 @@ namespace NightMare::EspNowClient
             uint8_t totalFrames = 0;
             uint64_t startedUs = 0;
             std::vector<uint8_t> buffer;
-        } reassembly; // receive callback only
+        } reassembly; // client task only
 
         uint64_t nowUs() { return static_cast<uint64_t>(esp_timer_get_time()); }
 
@@ -267,7 +272,9 @@ namespace NightMare::EspNowClient
             uint8_t mac[6];
             Frame frame;
         };
-        constexpr UBaseType_t ControlDepth = 8;
+        // Messages wait here too, so it has to take a burst: retained values after
+        // a subscribe, or a long message in many frames.
+        constexpr UBaseType_t ControlDepth = 24;
         QueueHandle_t controlQueue = nullptr;
 
         class Guard
@@ -337,10 +344,13 @@ namespace NightMare::EspNowClient
                 xSemaphoreGive(sendDone);
         }
 
-        // Whether it goes out encrypted is the peer's setting, not the frame's.
-        bool sendRaw(const uint8_t *mac, const Frame &frame)
+        // Everything that belongs to a session leaves sealed.
+        bool sendRaw(const uint8_t *mac, const Frame &plain)
         {
             Guard guard(sendMutex);
+            Frame frame = plain;
+            if (frame.header.cid != 0 && !sealer.seal(frame))
+                return false;
             // One frame in flight on the radio, whether this side or the gateway side sends it.
             Radio::SendScope scope(Radio::Role::Client);
             xSemaphoreTake(sendDone, 0); // drop a stale completion from a timed-out send
@@ -548,15 +558,15 @@ namespace NightMare::EspNowClient
             const uint16_t session = currentCid();
             if (session == 0 || !gatewayAddress(mac))
                 return false;
-            const size_t totalFrames = (raw.size() + MaxFrameDataSize - 1) / MaxFrameDataSize;
+            const size_t totalFrames = (raw.size() + EspNowSeal::MaxData - 1) / EspNowSeal::MaxData;
             if (totalFrames == 0 || totalFrames > UINT8_MAX) // the header's fragment fields
                 return false;
             const uint16_t id = newMessageId();
             for (size_t i = 0; i < totalFrames; ++i)
             {
-                const size_t offset = i * MaxFrameDataSize;
-                const size_t chunk = raw.size() - offset < MaxFrameDataSize ? raw.size() - offset
-                                                                            : MaxFrameDataSize;
+                const size_t offset = i * EspNowSeal::MaxData;
+                const size_t chunk = raw.size() - offset < EspNowSeal::MaxData ? raw.size() - offset
+                                                                               : EspNowSeal::MaxData;
                 Frame frame{};
                 if (!makeFrame(frame, FrameType::MESSAGE, id, session, raw.data() + offset, chunk,
                                static_cast<uint8_t>(i), static_cast<uint8_t>(totalFrames)) ||
@@ -595,7 +605,6 @@ namespace NightMare::EspNowClient
             gatewayKnown = true;
             portEXIT_CRITICAL(&lock);
             Radio::setClientLink(mac); // its frames reach us even when a gateway shares the radio
-            hs.peerEncrypted = false;
             LOG(TagLink, "gateway %s on ch %u", macText(mac).text, currentChannel());
             return true;
         }
@@ -652,29 +661,9 @@ namespace NightMare::EspNowClient
             gatewayGenerationKnown = false;
             gatewayGeneration = 0;
             portEXIT_CRITICAL(&lock);
-            hs.peerEncrypted = false;
         }
 
-        bool installLmk(const uint8_t *lmk)
-        {
-            uint8_t mac[6];
-            if (!gatewayAddress(mac))
-                return false;
-            esp_now_peer_info_t peer = gatewayPeer(mac);
-            peer.encrypt = true;
-            memcpy(peer.lmk, lmk, ESP_NOW_KEY_LEN);
-            const esp_err_t err = esp_now_mod_peer(&peer);
-            Auth::wipe(peer.lmk, sizeof(peer.lmk));
-            if (err != ESP_OK)
-            {
-                LOG_ERROR(TagLink, "installing the session key failed: %s", esp_err_to_name(err));
-                return false;
-            }
-            hs.peerEncrypted = true;
-            return true;
-        }
-
-        // Back to "no session": cid 0 and a plaintext peer, ready for a new handshake.
+        // Back to "no session": cid 0 and no keys, ready for a new handshake.
         void dropSession()
         {
             portENTER_CRITICAL(&lock);
@@ -686,14 +675,9 @@ namespace NightMare::EspNowClient
             Auth::wipe(&hs.gatewayNonce, sizeof(hs.gatewayNonce));
             Auth::wipe(hs.byeKey, sizeof(hs.byeKey));
             hs.byeKeySet = false;
-            uint8_t mac[6];
-            if (hs.peerEncrypted && gatewayAddress(mac))
-            {
-                esp_now_peer_info_t peer = gatewayPeer(mac);
-                if (esp_now_mod_peer(&peer) != ESP_OK)
-                    LOG_WARNING(TagLink, "could not turn the gateway peer back to plaintext");
-            }
-            hs.peerEncrypted = false;
+            opener.clear();
+            Guard guard(sendMutex);
+            sealer.clear();
         }
 
         // --- Channel search -----------------------------------------------------
@@ -760,13 +744,13 @@ namespace NightMare::EspNowClient
             {
                 ConnectPayloadV1 connect{};
                 connect.clientNonce = hs.clientNonce;
-                connect.capabilities = 0;
+                connect.capabilities = CAPABILITY_SEALED;
                 connect.nsTag = nsTag;
                 memcpy(connect.clientMac, hs.selfMac, 6);
                 sendTo(BroadcastMac, FrameType::CONNECT, hs.connectId, 0, &connect, sizeof(connect));
                 return;
             }
-            const ConnectPayload connect{hs.clientNonce, 0};
+            const ConnectPayload connect{hs.clientNonce, CAPABILITY_SEALED};
             sendTo(BroadcastMac, FrameType::CONNECT, hs.connectId, 0, &connect, sizeof(connect));
         }
 
@@ -888,16 +872,33 @@ namespace NightMare::EspNowClient
             uint8_t mac[6];
             if (!gatewayAddress(mac))
                 return;
+            if ((ack.capabilities & CAPABILITY_SEALED) == 0)
+            {
+                // Either its firmware is older or someone changed our CONNECT on the
+                // way. There is no falling back to the radio's encryption.
+                LOG_ERROR(TagLink, "gateway %s cannot encrypt the session our way: update the gateway first",
+                          macText(mac).text);
+                gatewayBackoff.block(mac, nowUs(), 30, GatewayBackoff::MaxGoodbyeS);
+                enterSearching();
+                return;
+            }
             Auth::HandshakeContext context = handshakeContext(mac);
-            uint8_t lmk[Auth::LmkSize];
-            const bool derived = Auth::sessionLmk(Psk, PskLength, context, lmk);
+            uint8_t up[EspNowSeal::KeySize];
+            uint8_t down[EspNowSeal::KeySize];
+            const bool derived = EspNowSeal::deriveKeys(Psk, PskLength, context, up, down);
             hs.byeKeySet = Auth::goodbyeKey(Psk, PskLength, context, hs.byeKey);
             Auth::wipe(&context, sizeof(context));
             Auth::wipe(&hs.clientNonce, sizeof(hs.clientNonce));
             Auth::wipe(&hs.gatewayNonce, sizeof(hs.gatewayNonce));
-            const bool installed = derived && installLmk(lmk);
-            Auth::wipe(lmk, sizeof(lmk));
-            if (!installed)
+            if (derived)
+            {
+                opener.init(down);
+                Guard guard(sendMutex);
+                sealer.init(up);
+            }
+            Auth::wipe(up, sizeof(up));
+            Auth::wipe(down, sizeof(down));
+            if (!derived)
             {
                 handshakeFailed("session key");
                 return;
@@ -925,7 +926,7 @@ namespace NightMare::EspNowClient
             if (state() != State::SECURING)
                 return;
 
-            // The PONG came back through the session key: both ends installed the same LMK.
+            // The PONG opened with the session key: both ends derived the same one.
             hs.failures = 0;
             uint8_t mac[6];
             gatewayAddress(mac);
@@ -1034,8 +1035,69 @@ namespace NightMare::EspNowClient
                 enterSearching();
         }
 
-        void handleControl(const RxFrame &rx)
+        void handleMessageFrame(const Frame &frame)
         {
+            const FrameHeader &h = frame.header;
+            const uint8_t *data = frame.data;
+            size_t length = h.length;
+            std::vector<uint8_t> whole;
+            if (h.totalFrames > 1)
+            {
+                Reassembly &r = reassembly;
+                if (r.active && (nowUs() - r.startedUs) / 1000 > ReassemblyTimeoutMs)
+                    r.active = false;
+                if (!r.active || r.cid != h.cid || r.messageId != h.messageId)
+                {
+                    if (h.frameIndex != 0)
+                        return; // joined mid-message
+                    r.active = true;
+                    r.cid = h.cid;
+                    r.messageId = h.messageId;
+                    r.nextFrame = 0;
+                    r.totalFrames = h.totalFrames;
+                    r.startedUs = nowUs();
+                    r.buffer.clear();
+                }
+                if (h.frameIndex != r.nextFrame)
+                {
+                    r.active = false; // out of order: drop the message
+                    return;
+                }
+                r.buffer.insert(r.buffer.end(), frame.data, frame.data + h.length);
+                if (++r.nextFrame < r.totalFrames)
+                    return;
+                r.active = false;
+                whole.swap(r.buffer);
+                data = whole.data();
+                length = whole.size();
+            }
+
+            if (length < 1)
+                return;
+            const size_t topicLength = data[0] & 0x3F;
+            if (topicLength == 0 || length < 1 + topicLength)
+                return;
+            MessageCallback callback;
+            portENTER_CRITICAL(&lock);
+            callback = messageCallback;
+            portEXIT_CRITICAL(&lock);
+            if (callback == nullptr)
+                return;
+            const std::string topic(reinterpret_cast<const char *>(data + 1), topicLength);
+            callback(topic.c_str(), data + 1 + topicLength, length - 1 - topicLength,
+                     (data[0] & 0x80) != 0);
+        }
+
+        void handleControl(RxFrame &rx)
+        {
+            if (isSealed(rx.frame.header))
+            {
+                // Forged, altered, repeated, or from an earlier session: no trace.
+                if (rx.frame.header.cid != currentCid() || !opener.open(rx.frame) ||
+                    validateFrame(reinterpret_cast<const uint8_t *>(&rx.frame), frameSize(rx.frame)) !=
+                        FrameCheck::OK)
+                    return;
+            }
             uint8_t known[6];
             const bool haveGateway = gatewayAddress(known);
             const bool fromGateway = haveGateway && memcmp(known, rx.mac, 6) == 0;
@@ -1082,6 +1144,10 @@ namespace NightMare::EspNowClient
             case FrameType::PONG:
                 if (fromGateway)
                     onPong(rx.frame);
+                return;
+            case FrameType::MESSAGE:
+                if (fromGateway && state() == State::CONNECTED)
+                    handleMessageFrame(rx.frame);
                 return;
             case FrameType::ACK:
                 if (fromGateway)
@@ -1165,59 +1231,6 @@ namespace NightMare::EspNowClient
 
         // --- Receive callback (Wi-Fi task) --------------------------------------
 
-        void handleMessageFrame(const Frame &frame)
-        {
-            const FrameHeader &h = frame.header;
-            const uint8_t *data = frame.data;
-            size_t length = h.length;
-            std::vector<uint8_t> whole;
-            if (h.totalFrames > 1)
-            {
-                Reassembly &r = reassembly;
-                if (r.active && (nowUs() - r.startedUs) / 1000 > ReassemblyTimeoutMs)
-                    r.active = false;
-                if (!r.active || r.cid != h.cid || r.messageId != h.messageId)
-                {
-                    if (h.frameIndex != 0)
-                        return; // joined mid-message
-                    r.active = true;
-                    r.cid = h.cid;
-                    r.messageId = h.messageId;
-                    r.nextFrame = 0;
-                    r.totalFrames = h.totalFrames;
-                    r.startedUs = nowUs();
-                    r.buffer.clear();
-                }
-                if (h.frameIndex != r.nextFrame)
-                {
-                    r.active = false; // out of order: drop the message
-                    return;
-                }
-                r.buffer.insert(r.buffer.end(), frame.data, frame.data + h.length);
-                if (++r.nextFrame < r.totalFrames)
-                    return;
-                r.active = false;
-                whole.swap(r.buffer);
-                data = whole.data();
-                length = whole.size();
-            }
-
-            if (length < 1)
-                return;
-            const size_t topicLength = data[0] & 0x3F;
-            if (topicLength == 0 || length < 1 + topicLength)
-                return;
-            MessageCallback callback;
-            portENTER_CRITICAL(&lock);
-            callback = messageCallback;
-            portEXIT_CRITICAL(&lock);
-            if (callback == nullptr)
-                return;
-            const std::string topic(reinterpret_cast<const char *>(data + 1), topicLength);
-            callback(topic.c_str(), data + 1 + topicLength, length - 1 - topicLength,
-                     (data[0] & 0x80) != 0);
-        }
-
         void receiveCallback(const esp_now_recv_info_t *info, const uint8_t *data, int len)
         {
             if (!running || info == nullptr || data == nullptr || len <= 0)
@@ -1241,42 +1254,39 @@ namespace NightMare::EspNowClient
             uint8_t gateway[6];
             const bool fromGateway = gatewayAddress(gateway) && memcmp(gateway, from, 6) == 0;
 
-            switch (static_cast<FrameType>(header.type))
+            if (isSealed(header))
             {
-            case FrameType::MESSAGE:
-            {
-                bool ours;
-                portENTER_CRITICAL(&lock);
-                ours = currentState == State::CONNECTED && header.cid == cid;
-                portEXIT_CRITICAL(&lock);
-                if (fromGateway && ours)
-                    handleMessageFrame(rx.frame);
-                else
-                    note(RxNote::MessageIgnored, from, &header, rssi, fromGateway ? 0 : 1);
-                return;
+                // Opened by the client task: this one has no stack for it.
+                if (!fromGateway || header.cid != currentCid())
+                {
+                    if (static_cast<FrameType>(header.type) == FrameType::MESSAGE)
+                        note(RxNote::MessageIgnored, from, &header, rssi, fromGateway ? 0 : 1);
+                    return;
+                }
             }
-            case FrameType::ACK:
-                if (!fromGateway || state() != State::CONNECTED)
+            else
+            {
+                // Readable: only what comes before a session, and beacons. Anyone
+                // could have sent it, so nothing here may touch a session.
+                switch (static_cast<FrameType>(header.type))
+                {
+                case FrameType::BEACON:
+                    // While connected, only the exact selected gateway can make a
+                    // beacon relevant. The client task compares its boot generation.
+                    if (state() != State::SEARCHING && !fromGateway)
+                        return;
+                    break;
+                case FrameType::ERROR:
+                    if (state() == State::SECURING || state() == State::CONNECTED)
+                        return;
+                    break;
+                case FrameType::CHALLENGE:
+                case FrameType::CONNACK:
+                case FrameType::BUSY:
+                    break;
+                default:
                     return;
-                break; // queued: the client task clears the pending control frame
-            case FrameType::BEACON:
-                // While connected, only the exact selected gateway can make a
-                // beacon relevant. The client task compares its boot generation.
-                if (state() != State::SEARCHING && !fromGateway)
-                    return;
-                break;
-            case FrameType::DISCONNECT:
-                if (!fromGateway)
-                    return;
-                break;
-            case FrameType::CHALLENGE:
-            case FrameType::CONNACK:
-            case FrameType::PONG:
-            case FrameType::ERROR:
-            case FrameType::BUSY:
-                break;
-            default:
-                return;
+                }
             }
 
             memcpy(rx.mac, from, 6);
@@ -1416,9 +1426,10 @@ namespace NightMare::EspNowClient
         running = true;
         taskExited = false;
         setState(State::SEARCHING);
-        // 6 KB: NMLog::write formats on the stack, sendRaw can log, and the HMAC
-        // runs on this task too.
-        if (xTaskCreate(clientTask, "espnow_client", 6144, nullptr, 1, &task) != pdPASS)
+        // 8 KB: NMLog::write formats on the stack, sendRaw can log, and frames are
+        // opened here. Above the application's tasks, or a busy screen would let the
+        // queue of received frames fill up.
+        if (xTaskCreate(clientTask, "espnow_client", 8192, nullptr, 5, &task) != pdPASS)
         {
             LOG_ERROR(TagLink, "could not create the client task");
             running = false;
@@ -1453,6 +1464,11 @@ namespace NightMare::EspNowClient
         cid = 0;
         portEXIT_CRITICAL(&lock);
         Auth::wipe(&hs, sizeof(hs));
+        opener.clear();
+        {
+            Guard guard(sendMutex);
+            sealer.clear();
+        }
         setState(State::STOPPED);
     }
 
@@ -1502,7 +1518,7 @@ namespace NightMare::EspNowClient
 
     bool subscribe(const char *filter)
     {
-        if (filter == nullptr || filter[0] == '\0' || strlen(filter) > MaxFrameDataSize ||
+        if (filter == nullptr || filter[0] == '\0' || strlen(filter) > EspNowSeal::MaxData ||
             state() != State::CONNECTED || !ensureMutexes())
             return false;
         return sendSession(FrameType::SUBSCRIBE,
@@ -1511,7 +1527,7 @@ namespace NightMare::EspNowClient
 
     bool unsubscribe(const char *filter)
     {
-        if (filter == nullptr || filter[0] == '\0' || strlen(filter) > MaxFrameDataSize ||
+        if (filter == nullptr || filter[0] == '\0' || strlen(filter) > EspNowSeal::MaxData ||
             state() != State::CONNECTED || !ensureMutexes())
             return false;
         return sendSession(FrameType::UNSUBSCRIBE,
@@ -1522,7 +1538,7 @@ namespace NightMare::EspNowClient
     {
         std::vector<uint8_t> raw;
         if (!encodeMessage(raw, topic, payload, length, retained) ||
-            raw.size() > MaxFrameDataSize || !ensureMutexes())
+            raw.size() > EspNowSeal::MaxData || !ensureMutexes())
             return false;
         {
             Guard guard(willMutex);

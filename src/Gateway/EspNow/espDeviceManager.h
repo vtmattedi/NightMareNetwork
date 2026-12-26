@@ -5,6 +5,10 @@
 #include <Gateway/Broker/Device.h>
 #include <Network/EspNow/NightMareEspNow/macAddress.h>
 #include <Network/EspNow/NightMareEspNow/Frame.h>
+#include <NightMare/Features.h>
+#ifndef NM_GATEWAY_MAX_CLIENTS
+#define NM_GATEWAY_MAX_CLIENTS 64
+#endif
 
 // The gateway's ESP-NOW session table: pending handshakes, established
 // sessions (Devices), the cid allocator, and the rule for which frames each
@@ -15,7 +19,11 @@
 class espDeviceManager
 {
 public:
-    static constexpr size_t MaxDevices = 16;
+    // Everything the table is reserved for. How many are let in is up to full().
+    static constexpr size_t MaxDevices = NM_GATEWAY_MAX_CLIENTS;
+    // Of those, sessions the radio encrypts (older firmware): each keeps one of
+    // the 17 encrypted peers the hardware has.
+    static constexpr size_t MaxRadioEncrypted = 16;
     // Sessions + pending + the broadcast peer must fit ESP-NOW's 20-peer table.
     static constexpr size_t MaxPending = 3;
     static constexpr uint64_t HandshakeTimeoutMs = 5000; // CONNECT -> AUTH
@@ -78,7 +86,7 @@ public:
     PendingHandshake *pendingFor(const MacAddress &linkMac);
     // No room for a session for this client: the table is full and it has none
     // to replace. The gateway answers BUSY instead of starting a handshake.
-    bool full(const MacAddress &clientMac);
+    bool full(const MacAddress &clientMac, bool sealed, size_t elsewhere = 0);
     // Failed or expired: forgets the nonces, and puts a suspended session back
     // exactly as it was, encryption included. Without one, forgets the peer.
     void abandonHandshake(const MacAddress &linkMac);
@@ -88,7 +96,8 @@ public:
     // a fresh non-zero cid. Null (handshake abandoned) when the session table
     // is full; replacing a session never needs room, so a reconnecting device
     // always gets back in.
-    NightMare::Device *completeHandshake(const MacAddress &linkMac, uint64_t nowMs);
+    NightMare::Device *completeHandshake(const MacAddress &linkMac, uint64_t nowMs, bool sealed = false,
+                                         size_t elsewhere = 0);
     // Installs the LMK and moves to SECURING. False (session ended) if the
     // peer could not be encrypted.
     bool secureSession(NightMare::Device &device, const uint8_t *lmk);

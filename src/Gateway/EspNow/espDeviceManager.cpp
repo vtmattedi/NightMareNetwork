@@ -83,9 +83,20 @@ espDeviceManager::PendingHandshake *espDeviceManager::pendingFor(const MacAddres
     return nullptr;
 }
 
-bool espDeviceManager::full(const MacAddress &clientMac)
+// Whether there is no room for this client. `elsewhere`: clients on other links,
+// which share the limit.
+bool espDeviceManager::full(const MacAddress &clientMac, bool sealed, size_t elsewhere)
 {
-    return devices.size() >= MaxDevices && sessionFor(clientMac) == nullptr;
+    const Device *own = sessionFor(clientMac); // replaced, so it needs no room
+    if (own == nullptr && devices.size() + elsewhere >= MaxDevices)
+        return true;
+    if (sealed)
+        return false;
+    size_t radioEncrypted = 0;
+    for (const Device &device : devices)
+        if (&device != own && !device.sealed())
+            radioEncrypted++;
+    return radioEncrypted >= MaxRadioEncrypted;
 }
 
 espDeviceManager::PendingHandshake *espDeviceManager::beginHandshake(const MacAddress &mac, const MacAddress &clientMac,
@@ -124,7 +135,8 @@ espDeviceManager::PendingHandshake *espDeviceManager::beginHandshake(const MacAd
     // Only now, with the peer actually plaintext, does the session pause --
     // and it survives: nothing but a verified AUTH may replace it.
     Device *existing = sessionFor(clientMac);
-    if (existing != nullptr && !existing->isSuspended())
+    // A sealed session does not pause at all: its frames still prove themselves.
+    if (existing != nullptr && !existing->sealed() && !existing->isSuspended())
     {
         existing->suspend();
         LOG_DEBUG(TAG, "Handshake from %s; session %u paused until it is proven", mac.toString().c_str(),
@@ -173,7 +185,7 @@ void espDeviceManager::abandonHandshake(const MacAddress &mac)
     LOG_DEBUG(TAG, "Handshake with %s went nowhere; session %u resumes", clientMac.toString().c_str(), existing->cid());
 }
 
-Device *espDeviceManager::completeHandshake(const MacAddress &mac, uint64_t nowMs)
+Device *espDeviceManager::completeHandshake(const MacAddress &mac, uint64_t nowMs, bool sealed, size_t elsewhere)
 {
     PendingHandshake *entry = pendingFor(mac);
     if (entry == nullptr)
@@ -183,7 +195,7 @@ Device *espDeviceManager::completeHandshake(const MacAddress &mac, uint64_t nowM
     // room in the table.
     const MacAddress clientMac = entry->clientMac;
     Device *previous = sessionFor(clientMac);
-    if (full(clientMac))
+    if (full(clientMac, sealed, elsewhere))
     {
         LOG_WARNING(TAG, "Session table full, refusing %s", mac.toString().c_str());
         abandonHandshake(mac);

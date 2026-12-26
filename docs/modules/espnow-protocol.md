@@ -49,7 +49,8 @@ travels inside a session (topics, retained flag, last will) is unchanged, and
 - ESP-NOW framing (`EspNowFrameVersion`): `V1 = 0` is the 250-byte ESP-NOW
   payload (240 data bytes per frame). `V2 = 1` is the 1470-byte payload. V2 is
   reserved as a capability only: nothing sends it and it is rejected on
-  receipt.
+  receipt. `2` belongs to the TCP link. `SEALED = 3` is a V1-size frame whose
+  data we encrypted, see [sealed sessions](#sealed-sessions).
 - NM protocol: `0` is the legacy contract (empty namespace), `1` the namespaced
   handshake. The version byte of a v0 frame is `0x00`, of a v1 frame `0x01`.
   A node validates against its own version only (`activeProtocolVersion()`,
@@ -114,6 +115,60 @@ trusted relay (see "Future: R1 trusted relay"); nothing sends or parses them yet
   answers `ERROR UNSUPPORTED_VERSION` (cid of that session, `messageId` 0);
   from any other sender it stays silent, like for every other invalid frame.
   The same applies to a client that receives one: it drops it.
+
+## Sealed sessions
+
+Current firmware encrypts session frames itself, with AES-256-GCM, instead of
+leaving it to the radio. Older firmware still connects, the way the rest of this
+document calls "encrypted with the LMK".
+
+**Why.** The radio encrypts per peer and holds 20 peers, at most 17 of them
+encrypted, so one session needed one peer for as long as it lasted. A sealed
+session needs a peer only while something is being sent to it, so the number of
+sessions no longer depends on the radio. It also lets the receiver tell that a
+frame is genuine, which ESP-IDF does not report for the radio's encryption.
+
+**Agreeing.** The client sets `CAPABILITY_SEALED` (bit 2) in CONNECT. The gateway
+sets it in CONNACK if the session will be sealed.
+
+| | Older gateway | Current gateway |
+|---|---|---|
+| **Older board** | radio encryption | radio encryption, unless `gateway:downlink:espnow:old_encryption` is false: then BUSY |
+| **Current board** | refused by the board, which leaves that gateway alone for 30 s | sealed |
+
+So update gateways before boards. A board never falls back: the capability is
+not authenticated, and falling back would let anyone nearby undo it.
+
+**Keys**, new for every session, with the same `context` as the LMK:
+
+```
+up   = HMAC-SHA256(key, "NM-UP"   | context)   all 32 bytes, client to gateway
+down = HMAC-SHA256(key, "NM-DOWN" | context)   all 32 bytes, gateway to client
+```
+
+**Frame.** The header is sent readable, with framing `3` and a `length` that covers
+all of the data:
+
+```
+[ header 10 ][ counter u32 ][ encrypted data, at most 220 ][ tag 16 ]
+```
+
+- Nonce: the counter, little-endian, then 8 zero bytes. Additional data: the 10
+  header bytes exactly as sent. The counter starts at 1 in each direction.
+- The receiver takes each counter once, and up to 63 behind the newest. Anything
+  else, and any frame whose tag does not verify, is dropped without an answer.
+- Once open, the frame has to pass the same validation as any other.
+- Sealed: every frame that carries the session's cid, except CONNACK. The first
+  sealed PING and PONG prove both ends derived the same keys.
+- In a sealed session an unsealed frame does nothing, on either side. Only a
+  BEACON still counts, for its boot generation. A spoofed CONNECT no longer
+  pauses the session.
+- A fragment holds 220 bytes instead of 240, and so does a Last Will. A board
+  whose offline status is longer leaves its will as just `address` and `online`.
+
+**Peers at the gateway.** Handshakes and sealed sessions share whatever the peer
+table has left; the least recently used gives way. Older boards keep an encrypted
+peer each.
 
 ## Handshake
 
@@ -527,19 +582,22 @@ Error payloads never carry secret-derived material.
     Today the gateway's `main` reads it from `NM_ESPNOW_PSK` in its `creds.h`.
     The gateway copies the key, hands it to `espBroker_init(psk, length)` (which
     keeps its own copy), and wipes the intermediate one.
-- **Gateway peer limit.** `CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM=16`, one
-  encrypted peer per session. The ESP-NOW peer table (20) holds 16 sessions, 3
-  pending handshakes and the broadcast peer.
+- **Clients per gateway.** `NM_GATEWAY_MAX_CLIENTS`, 64, ESP-NOW and TCP together.
+  At most 16 of them may be boards with older firmware, which is also what
+  `CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM=16` has to allow. 64 has not been
+  measured on hardware yet.
+- **Memory per client at the gateway.** 272 bytes for the session, plus its
+  filters and Last Will: about 1.5 KB for a typical board, 3.5 KB at most.
 
 ## Known limits
 
-- **Plaintext injection is not detectable.** ESP-IDF's receive callback does
+- **Older firmware only: plaintext injection is not detectable.** ESP-IDF's receive callback does
   not say whether a frame arrived encrypted. A plaintext frame that spoofs a
   session's MAC and its cid may be delivered. The cid is visible in the
   plaintext CONNACK and is not a credential. The protection that holds is on
   the other side: session traffic, including everything the gateway relays to
   the device, is encrypted, and only PSK holders can open a session.
-- **A spoofed CONNECT can pause a session.** A CONNECT is unauthenticated by
+- **Older firmware only: a spoofed CONNECT can pause a session.** A CONNECT is unauthenticated by
   design, and it suspends any session held by its sender MAC until the
   handshake is proven or times out (5 s). It can no longer end one: that takes
   a verified AUTH. Repeated, it withholds delivery, much as jamming would.

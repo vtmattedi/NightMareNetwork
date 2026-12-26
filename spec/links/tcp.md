@@ -148,7 +148,7 @@ Because BUSY is not authenticated, a node MUST NOT let it do more than delay the
 
 | | TCP | ESP-NOW, for comparison |
 | --- | --- | --- |
-| Sessions | 8 | 16 |
+| Sessions | 8 | 64, together with TCP; 16 with firmware before sealed sessions |
 | Subscriptions per session | 128 | 32 |
 | Topic | 192 bytes | 63 bytes |
-| Data per message | 8192 bytes | fragmented, 240 per frame |
+| Data per message | 8192 bytes | fragmented, 220 per frame |

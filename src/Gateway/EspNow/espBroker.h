@@ -34,6 +34,10 @@ void espBroker_publishWills(void);
 void espBroker_shutdown(NightMare::LinkReason reason, uint16_t retryAfterS);
 bool espBroker_resume(void);
 
+// Whether firmware from before sealed sessions may still connect, with the
+// radio's own encryption. On by default. Applies to new connections.
+void espBroker_acceptRadioEncryption(bool accept);
+
 // The beacon is unconditional and unaddressed: it runs from a successful
 // espBroker_init() onward regardless of whether anything is listening, and
 // any device on the right channel can use it to find this gateway -- it is
@@ -47,7 +51,7 @@ bool espBroker_beaconActive(void);
 uint32_t espBroker_secondsSinceLastBeacon(void);
 
 // Both only reach a CONNECTED session (false otherwise); frames carry its cid
-// and go out encrypted with its LMK.
+// and go out encrypted.
 bool espBroker_sendMessage(const NightMare::Device *device, const NightMare::Message &message);
 bool espBroker_sendFrame(const NightMare::Device *device, const NightMare::Frame &frame);
 

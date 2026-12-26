@@ -327,6 +327,11 @@
 #ifndef NM_GATEWAY_MQTT
 #define NM_GATEWAY_MQTT (NM_ENABLE_GATEWAY && !NM_GATEWAY_ESPNOW_UPLINK)
 #endif
+// Clients one gateway takes, ESP-NOW and TCP together. TCP alone stays at 8, and
+// at most 16 may use the radio's own encryption (firmware before sealed sessions).
+#ifndef NM_GATEWAY_MAX_CLIENTS
+#define NM_GATEWAY_MAX_CLIENTS 64
+#endif
 // A second local side: nodes on the IP network connect over encrypted TCP
 // (spec/links/tcp.md, docs/modules/tcp-link.md). Opens a listening port. The
 // key is the ESP-NOW network key unless NightMareGatewayConfig gives another.

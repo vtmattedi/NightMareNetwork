@@ -33,6 +33,8 @@ struct ServerHooks
     // For frame buffers (PSRAM on the device).
     void *(*allocate)(size_t size);
     void (*release)(void *memory);
+    // Whether the gateway takes one more client, on any link. May be null.
+    bool (*room)() = nullptr;
 };
 
 struct ServerConfig

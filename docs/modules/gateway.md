@@ -357,7 +357,7 @@ With `NM_GATEWAY_ESPNOW_UPLINK 1` a gateway reaches the network through a parent
 gateway instead of a broker. It needs only the radio: no Wi-Fi network and no IP
 address. It searches every channel for the parent and follows it if it moves.
 
-- It joins like any device, with `NM_ESPNOW_PSK`, and takes one of the parent's 16 sessions.
+- It joins like any device, with `NM_ESPNOW_PSK`, and takes one of the parent's 64 places.
 - On every new session it sends its Last Will and its retained state, then subscribes to
   `+/resource/+/set`, `+/resource/+/invoke`, `<id>/#`, `all/console/in` and `Control/time`.
 - While it has no valid clock it publishes `time` on `Control/request` once a minute.

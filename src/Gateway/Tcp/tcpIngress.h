@@ -25,6 +25,7 @@ bool tcpIngress_busy();
 bool tcpIngress_hasConnections();
 
 // Safe from any task.
+size_t tcpIngress_sessionCount();
 bool tcpIngress_listening();
 uint16_t tcpIngress_port();
 size_t tcpIngress_snapshotSessions(std::vector<NightMare::TcpLink::SessionInfo> &out);

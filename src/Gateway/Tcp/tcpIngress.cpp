@@ -5,6 +5,9 @@
 #include <Core/DeviceIdentity.h>
 #include <Core/Logs.h>
 #include <Core/TopicNamespace.h>
+#if NM_GATEWAY_ESPNOW
+#include <Gateway/EspNow/espBroker.h>
+#endif
 #include <Gateway/GatewayStats.h>
 #include <Network/EspNow/NightMareEspNow/macAddress.h>
 #include "esp_heap_caps.h"
@@ -85,6 +88,16 @@ void refreshSnapshot()
     s_snapshotSessions = sessions;
 }
 
+// ESP-NOW and TCP clients share one limit.
+static bool room()
+{
+#if NM_GATEWAY_ESPNOW
+    return s_server.sessionCount() + espBroker_deviceCount() < NM_GATEWAY_MAX_CLIENTS;
+#else
+    return true;
+#endif
+}
+
 bool start()
 {
     const std::string &ns = NightMare::Namespace();
@@ -100,7 +113,7 @@ bool start()
                                                                            : NM_GATEWAY_TCP_SEND_QUEUE_INTERNAL;
     if (esp_efuse_mac_get_default(config.gatewayId) != ESP_OK)
         return false;
-    const Tcp::ServerHooks hooks = {publish, GatewayIngress_retained, delivered, nowMs, randomBytes, allocate, release};
+    const Tcp::ServerHooks hooks = {publish, GatewayIngress_retained, delivered, nowMs, randomBytes, allocate, release, room};
     if (!s_server.configure(config, hooks))
     {
         LOG_ERROR(TAG, "Unusable TCP configuration (key length %u, namespace '%s')", (unsigned)s_keyLength, ns.c_str());
@@ -206,6 +219,11 @@ bool tcpIngress_busy()
 bool tcpIngress_hasConnections()
 {
     return s_server.connectionCount() != 0;
+}
+
+size_t tcpIngress_sessionCount()
+{
+    return s_server.sessionCount();
 }
 
 bool tcpIngress_listening()

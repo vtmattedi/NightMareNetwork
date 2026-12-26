@@ -12,7 +12,7 @@
 class ReassemblyTable
 {
 public:
-    static constexpr size_t Slots = 4;
+    static constexpr size_t Slots = 8;
     static constexpr uint64_t TimeoutMs = 5000;
 
     enum class Result : uint8_t

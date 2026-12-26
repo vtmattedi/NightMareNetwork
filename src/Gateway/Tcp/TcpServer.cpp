@@ -703,19 +703,25 @@ void Server::authenticate(Session &session, uint16_t messageId)
     }
 
     size_t others = 0;
+    bool replacing = false;
     for (std::unique_ptr<Session> &other : sessions_)
-        if (other.get() != &session && other->authenticated && !other->dead &&
-            memcmp(other->clientId, session.clientId, ClientIdSize) != 0)
-            others++;
+        if (other.get() != &session && other->authenticated && !other->dead)
+        {
+            if (memcmp(other->clientId, session.clientId, ClientIdSize) != 0)
+                others++;
+            else
+                replacing = true;
+        }
     // A node replacing its own session never needs room.
-    uint8_t *buffer = others < MaxSessions ? static_cast<uint8_t *>(hooks_.allocate(SessionBufferSize)) : nullptr;
+    const bool room = others < MaxSessions && (replacing || hooks_.room == nullptr || hooks_.room());
+    uint8_t *buffer = room ? static_cast<uint8_t *>(hooks_.allocate(SessionBufferSize)) : nullptr;
     if (buffer == nullptr || !session.up.init(secrets.keyUp) || !session.down.init(secrets.keyDown))
     {
         if (buffer != nullptr)
             hooks_.release(buffer);
         LOG_WARNING(TAG, "%s refused: %s", clientIdText(session.clientId).c_str(),
-                    others < MaxSessions ? "out of memory" : "session table full");
-        if (others < MaxSessions)
+                    room ? "out of memory" : "session table full");
+        if (room)
             refuse(session, messageId, LinkReason::UNSPECIFIED, 5);
         else
             refuse(session, messageId, LinkReason::SESSIONS_FULL, FullRetryAfterS);

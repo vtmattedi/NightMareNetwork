@@ -6,6 +6,7 @@
 #include <Gateway/Broker/Topic.h>
 #include <Network/EspNow/NightMareEspNow/macAddress.h>
 #include <Gateway/Broker/Message.h>
+#include <Network/EspNow/NightMareEspNow/Seal.h>
 
 namespace NightMare
 {
@@ -43,6 +44,12 @@ namespace NightMare
         // A handshake is running for this MAC. The peer is plaintext meanwhile,
         // so nothing is delivered to the session and nothing is accepted from
         // it, until the handshake either proves itself or is abandoned.
+        // Sessions of current firmware: we encrypt, and the radio peer is an
+        // ordinary one that exists only while something is sent. Older firmware
+        // leaves it to the radio, with sessionKey_ in an encrypted peer.
+        bool sealed_ = false;
+        EspNowSeal::Sealer sealer_;
+        EspNowSeal::Opener opener_;
         bool suspended_ = false;
         int8_t rssi = 0;                             // dBm of the last accepted frame
         float avgRssi_ = 0;                          // exponential moving average of rssi
@@ -52,7 +59,7 @@ namespace NightMare
         bool hasRtt_ = false;
         uint64_t sessionStartMs_ = 0;
         uint64_t lastSeenMs = 0;                     // last accepted frame (or session start)
-        std::string subscriptions[MaxSubscriptions]; // list of topics this device is subscribed to
+        std::vector<std::string> subscriptions;     // topics this device is subscribed to, at most MaxSubscriptions
         Message lastWill;                            // the last will message for this device
         std::string assumedName_ = "";               // a name for the device, if known (e.g. from its status)
     public:
@@ -78,6 +85,16 @@ namespace NightMare
         const uint8_t *sessionKey() const { return sessionKey_; }
         bool hasSessionKey() const { return hasSessionKey_; }
         void forgetSessionKey(); // the goodbye key goes with it
+
+        void setSealKeys(const uint8_t *down, const uint8_t *up)
+        {
+            sealed_ = true;
+            sealer_.init(down);
+            opener_.init(up);
+        }
+        bool sealed() const { return sealed_; }
+        EspNowSeal::Sealer &sealer() { return sealer_; }
+        EspNowSeal::Opener &opener() { return opener_; }
 
         static constexpr size_t GoodbyeKeySize = sizeof(goodbyeKey_);
         void setGoodbyeKey(const uint8_t *key);

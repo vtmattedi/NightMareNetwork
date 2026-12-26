@@ -92,6 +92,13 @@ namespace NightMare::EspNowAuth
         return derive(LmkLabel, psk, pskLength, context, out, LmkSize);
     }
 
+    bool sealKey(const uint8_t *psk, size_t pskLength, const HandshakeContext &context, bool up,
+                 uint8_t out[SealKeySize])
+    {
+        static_assert(SealKeySize == Sha256Size, "a sealing key is a whole digest");
+        return derive(up ? "NM-UP" : "NM-DOWN", psk, pskLength, context, out, SealKeySize);
+    }
+
     bool goodbyeKey(const uint8_t *psk, size_t pskLength, const HandshakeContext &context,
                     uint8_t out[GoodbyeKeySize])
     {

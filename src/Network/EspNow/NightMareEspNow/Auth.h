@@ -63,6 +63,12 @@ namespace NightMare::EspNowAuth
     //     key = first16(HMAC-SHA256(PSK, "NM-BYEK" | [nsId] | MACs | nonces))
     //     tag = first8(HMAC-SHA256(key, "NM-BYE" | cid u16 | reason u8 | retryAfterS u16))
     // (little-endian), so a tag is worth nothing in any other session.
+    // One direction's key for sealed session frames (Seal.h): `up` is client to
+    // gateway.
+    constexpr size_t SealKeySize = 32;
+    bool sealKey(const uint8_t *psk, size_t pskLength, const HandshakeContext &context, bool up,
+                 uint8_t out[SealKeySize]);
+
     constexpr size_t GoodbyeKeySize = 16;
     constexpr size_t GoodbyeTagSize = 8;
     bool goodbyeKey(const uint8_t *psk, size_t pskLength, const HandshakeContext &context,

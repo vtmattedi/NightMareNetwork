@@ -2,6 +2,7 @@
 #if NM_ENABLE_GATEWAY
 #include <Gateway/GatewayResources.h>
 
+#include <Core/Config.h>
 #include <Core/NetResources.h>
 #include <Core/PlatformClock.h>
 #include <Gateway/GatewayStats.h>
@@ -59,6 +60,12 @@ struct HandlerInstaller
 };
 HandlerInstaller handlerInstaller;
 
+#if NM_GATEWAY_ESPNOW
+// Turn off once every board has current firmware: a new connection that leaves
+// the encryption to the radio is then refused.
+Config<bool> oldEncryption("gateway:downlink:espnow:old_encryption", true);
+#endif
+
 int counter(const std::atomic<uint32_t> &value)
 {
     return static_cast<int>(value.load(std::memory_order_relaxed) & 0x7FFFFFFFu);
@@ -95,6 +102,9 @@ void declare(bool espnow, bool tcp, bool web)
 
 void tick()
 {
+#if NM_GATEWAY_ESPNOW
+    espBroker_acceptRadioEncryption(oldEncryption.value());
+#endif
     // States follow the gateway whoever changed them: these, a GATEWAY command,
     // or the application.
     if (downlinkEspNow != nullptr)

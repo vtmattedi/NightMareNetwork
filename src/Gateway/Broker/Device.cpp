@@ -36,29 +36,22 @@ namespace NightMare
         if (topic.empty() || topic.size() > MaxTopicLength)
             return false;
 
-        size_t freeSlot = MaxSubscriptions;
-        for (size_t i = 0; i < MaxSubscriptions; i++)
-        {
-            if (subscriptions[i] == topic)
+        for (const std::string &filter : subscriptions)
+            if (filter == topic)
                 return true;
-            if (subscriptions[i].empty() && freeSlot == MaxSubscriptions)
-                freeSlot = i;
-        }
-
-        if (freeSlot == MaxSubscriptions)
+        if (subscriptions.size() >= MaxSubscriptions)
             return false;
-
-        subscriptions[freeSlot] = topic;
+        subscriptions.push_back(topic);
         return true;
     }
 
     bool Device::unsubscribeFrom(const std::string &topic)
     {
-        for (std::string &filter : subscriptions)
+        for (size_t i = 0; i < subscriptions.size(); i++)
         {
-            if (filter == topic)
+            if (subscriptions[i] == topic)
             {
-                filter.clear();
+                subscriptions.erase(subscriptions.begin() + i);
                 return true;
             }
         }
@@ -81,6 +74,8 @@ namespace NightMare
         for (size_t i = 0; i < sizeof(goodbyeKey_); i++)
             goodbye[i] = 0;
         hasGoodbyeKey_ = false;
+        sealer_.clear();
+        opener_.clear();
     }
 
     void Device::setGoodbyeKey(const uint8_t *key)
