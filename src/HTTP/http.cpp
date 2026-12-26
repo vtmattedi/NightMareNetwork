@@ -1,6 +1,7 @@
 #include <NightMare/Features.h>
 #if NM_ENABLE_HTTP
 #include "http.h"
+#include <Util/TaskMemory.h>
 #include <Core/NightMareCommand.h>
 
 static HTTP_Server_State http_state = HTTP_STOPPED;
@@ -100,6 +101,9 @@ esp_err_t setHttpHighPriority(bool useHighPriority)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.lru_purge_enable = true;
     config.stack_size = HTTP_TASK_STACK_SIZE;
+#if NM_PSRAM_STACKS_ACTIVE
+    config.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#endif
     config.task_priority = useHighPriority ? HTTP_TASK_HIGHER_PRIORITY : HTTP_TASK_PRIORITY;
 #if NM_ENABLE_WEBSOCKET
     config.max_open_sockets = HTTPD_MAX_OPEN_SOCKETS;
