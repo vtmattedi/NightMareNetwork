@@ -1,7 +1,7 @@
 # NightMare Network specification: the data.
 # Behaviour is in rules.yaml, and cases/ shows what each rule means in practice.
 
-version: "1.1"
+version: "1.2"
 
 transport:
   protocol: mqtt
@@ -18,6 +18,16 @@ topics:
     set:      {path: "{device}/resource/{resource}/set",   retained: false, from: anyone}
     invoke:   {path: "{device}/resource/{resource}/invoke", retained: false, from: anyone}
     event:    {path: "{device}/resource/{resource}/event", retained: false, from: owner}
+    # since 1.2
+    info:             {path: "{device}/info",                            retained: true,  from: owner}
+    telemetry_system: {path: "{device}/telemetry/system",                retained: true,  from: owner}
+    console_in:       {path: "{device}/console/in",                      retained: false, from: anyone}
+    console_out:      {path: "{device}/console/out",                     retained: false, from: owner}
+    controlled_in:    {path: "{device}/console/controlled/{caller}/in",  retained: false, from: anyone}
+    controlled_out:   {path: "{device}/console/controlled/{caller}/out", retained: false, from: owner}
+    all_console_in:   {path: "all/console/in",                           retained: false, from: anyone}
+    time_request:     {path: "Control/request",                          retained: false, from: anyone}
+    time:             {path: "Control/time",                             retained: false, from: "whoever answers"}
 
 limits:
   name_bytes: 64            # device address, resource name, argument name
@@ -69,11 +79,46 @@ documents:
       hardware: string
       timezone: string
       via: object           # {transport?, profile?, gateway?}; gateway is the next hop to the broker
-      kind: string          # "service" or "gateway"; absent for a plain device
+      kind: string          # see kinds; absent for a plain device
+      target: object        # since 1.2: {reachable, reason?}; only on a service
+      asleep: object        # since 1.2: {since?, ttl_s?}, with online true; since in Unix seconds, UTC
       software: object      # since 1.1: {id, version?}; the program this node runs; online status only
       host: string          # since 1.1: address of the node publishing this one; only on hosted nodes
       types: array          # since 1.1: names from types.yaml
     via_transports: [MQTT, ESP_NOW, TCP, ZIGBEE, BLE]
+    kinds: [gateway, service, bridge]                    # bridge since 1.2
+
+  info:                     # since 1.2
+    format: json
+    optional:               # nothing is required
+      identity: object      # name, address, hardware, ...
+      software: object      # {id, name?, version?}
+      hardware: object      # the board this node runs on: board, chip, cores, flash_bytes, ...
+      build: object         # firmware_version, date, features, ...
+      boot: object          # reset_reason
+      runtime: object       # for a program: {type, os?, language?}, e.g. {type: container, language: "python 3.12"}
+      represents: object    # the real thing behind it: {vendor?, model?, firmware?}
+
+  telemetry_system:         # since 1.2
+    format: json
+    required: {uptime_ms: integer}
+    optional: {cpu_mhz: integer, free_heap_bytes: integer, min_free_heap_bytes: integer, free_psram_bytes: integer}
+
+  time:                     # since 1.2
+    format: json
+    required: {timestamp: integer, offset: integer}      # Unix seconds, UTC; offset is 0
+
+  config_list:              # since 1.2: the reply to CONFIG LIST JSON
+    format: json
+    entry: {name: string, type: string, require_reboot: boolean, value: string}
+
+  config_manifest:          # since 1.2: the reply to CONFIG MANIFEST, as Base64
+    format: msgpack
+    encoding_version: 1
+    document_version: 1
+    layout:
+      root:   [encoding_version, document_version, configs]
+      config: [name, type, require_reboot]
 
   manifest:
     format: msgpack
@@ -88,7 +133,13 @@ documents:
       event:    [kind, name, type]
       hardware: [poll_ms, flags, connected, note]
 
+console:                    # since 1.2
+  every_node: [PING, STATUS, INFO, HELP]
+  with_configs: ["CONFIG LIST JSON", "CONFIG GET", "CONFIG SET", "CONFIG MANIFEST"]
+  with_resources: [">"]
+
 timing:
+  offline_after_ttls: 2     # since 1.2: a sleeping node is offline after this many times its ttl_s
   stale_after_periods: 2    # a value is stale after this many advertise periods of silence
 
 tree:

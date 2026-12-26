@@ -14,7 +14,7 @@ TOP-2: {level: MUST, text: "A full topic is at most 192 bytes."}
 
 PRES-1: {level: MUST, text: "A node registers a retained Last Will on its status topic with online false."}
 PRES-2: {level: MUST, text: "On every connect a node publishes its status with online true, then its manifest and the state of each value."}
-PRES-3: {level: MUST, text: "Before disconnecting on purpose a node publishes its status with online false."}
+PRES-3: {level: MUST, text: "Before disconnecting on purpose, other than to sleep (SLEEP-1), a node publishes its status with online false."}
 PRES-4: {level: MUST, text: "A connected node that receives its own status as offline or empty publishes it online again."}
 
 MAN-1: {level: MUST, text: "An owner publishes its manifest retained, as MessagePack, at most 16384 bytes and 100 resources."}
@@ -75,3 +75,61 @@ TREE-3: {level: MUST, text: "A reader walking up the tree stops after 8 parents 
 
 TYPE-1: {level: MUST, text: "A node that lists a type provides every required resource of it, and at least one of its any_of resources, as types.yaml defines them."}
 TYPE-2: {level: MUST, text: "A reader ignores a type it does not know."}
+
+# --- since 1.2 ---------------------------------------------------------------
+#
+# service = a program that is itself the node, for one real thing (the vacuum adapter)
+# bridge  = a node that carries nodes between NMNW and another network, in either direction
+# foreign = belonging to that other network (Zigbee, Home Assistant, ...)
+
+KIND-1: {level: MUST, text: "A status has kind gateway, service or bridge. A plain device has none, and a reader treats an unknown kind as a plain device."}
+KIND-2: {level: MUST, text: "A service is the node of the one real thing it adapts, and produces that node's status and resources itself. It has no hosted nodes."}
+
+BRIDGE-1: {level: MUST, text: "A bridge has a node of its own with kind bridge, apart from the nodes it hosts."}
+BRIDGE-2: {level: MUST, text: "A bridge that brings foreign devices in hosts one node for each of them, with via.transport naming the network it came from."}
+BRIDGE-3: {level: MUST, text: "A bridge that takes nodes out reads and controls them as a consumer and publishes nothing under their addresses. One node may become several foreign devices, and several nodes one."}
+BRIDGE-4: {level: MUST, text: "A bridge never sends a node back to the network it came from."}
+
+HOST-7: {level: MUST, text: "The host that published a hosted node's status last speaks for it, and that status names it as host."}
+HOST-8: {level: MUST, text: "A host that sees a hosted node's status name another host stops publishing for that node."}
+
+ADDR-1: {level: MUST, text: "An address belongs to one unit. A new unit that takes an address publishes as usual, and what was published last is what counts."}
+ADDR-2: {level: SHOULD, text: "A node clears retained state at its own address for resources it does not have, left by the unit before it."}
+ADDR-3: {level: MAY, text: "A reader warns when the hardware id of an address keeps changing: two units are using it at once."}
+
+INFO-1: {level: SHOULD, text: "A program says where it runs in info.runtime, and a node that stands for a real thing describes that thing in info.represents."}
+INFO-2: {level: MUST, text: "hardware and build describe only what the node itself runs on, never the thing it represents."}
+
+TGT-1: {level: MUST, text: "A service says in status.target whether the real thing answers, and keeps online true while the program itself runs."}
+TGT-2: {level: MUST, text: "A hosted node has no target. Its host says it is unreachable with online false."}
+TGT-3: {level: MUST, text: "A reader shows a node whose target is not reachable differently from one that is offline."}
+
+SLEEP-1: {level: MUST, text: "To sleep, a node publishes its status with online true and asleep, then disconnects cleanly so its Last Will is not published. On waking it publishes its status without asleep."}
+SLEEP-2: {level: MUST, text: "asleep.since is the time it went to sleep, left out without a valid clock. asleep.ttl_s is how long it will sleep, left out when only something outside wakes it."}
+SLEEP-3: {level: MUST, text: "Nobody edits the status of a sleeping node. Each reader works out alone what it means."}
+SLEEP-4: {level: MUST, text: "A reader takes a sleeping node as offline once 2 x ttl_s have passed since asleep.since, or since it received the status when there is no since. Without ttl_s it never does."}
+
+SEND-1: {level: SHOULD, text: "A sender does not send a set or an invoke to a node it knows is offline or asleep."}
+SEND-2: {level: MUST, text: "Gateways and bridges do not hold a set or an invoke for a node that is offline or asleep. It is lost."}
+SEND-3: {level: MAY, text: "A sender keeps a request itself and sends it when the node is online again."}
+
+DEP-1: {level: MUST, text: "An automation treats a remote value that is missing, unavailable or stale as unknown, never as its last value."}
+
+CON-1: {level: MUST, text: "Every node that speaks for itself answers PING, STATUS, INFO and HELP on its console. Whether a hosted node has a console or configs, and which commands it takes, is up to its bridge."}
+CON-2: {level: MUST, text: "PING answers PONG, INFO answers the info document, HELP lists the commands the node takes, and STATUS is text for people."}
+CON-3: {level: MUST, text: "A command on console/in is answered on console/out, and one on console/controlled/<caller>/in on console/controlled/<caller>/out. No answer is retained."}
+CON-4: {level: MUST, text: "A node ignores a retained command."}
+CON-5: {level: MUST, text: "A node that speaks for itself also takes the CONFIG commands if it has configs, and > commands if it has resources."}
+
+CFG-1: {level: MUST, text: "CONFIG LIST JSON answers every config with its name, type, require_reboot and current value as text."}
+CFG-2: {level: MUST, text: "CONFIG GET <name> answers the current value as text, in the form VAL-1 gives its type."}
+CFG-3: {level: MUST, text: "CONFIG SET <name> <value> saves and applies the value, or changes nothing."}
+CFG-4: {level: MUST, text: "CONFIG MANIFEST answers the config manifest of nmnw.yaml as Base64. It has no values."}
+
+TEL-1: {level: MUST, text: "A node publishes telemetry/system with uptime_ms. Any other field appears only when it means something for that node."}
+TEL-2: {level: MUST, text: "A hosted node has no telemetry of its own."}
+
+TIME-1: {level: MAY, text: "A node without a valid clock publishes time on Control/request."}
+TIME-2: {level: MUST, text: "The first gateway on the way up that has a valid clock answers its side on Control/time, and does not pass the request on."}
+TIME-3: {level: MUST, text: "A gateway that cannot answer passes the request up, through any number of gateways, to the broker."}
+TIME-4: {level: MUST, text: "A node ignores a retained time."}

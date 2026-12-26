@@ -9,6 +9,11 @@ cases:
   - {id: topic-event,       rule: TOP-1, root: nm, namespace: home, name: event,    device: Adler, resource: pressed, topic: "nm/home/Adler/resource/pressed/event"}
   - {id: topic-no-namespace, rule: TOP-1, root: nm, namespace: "",  name: status,   device: Adler, topic: "Adler/status"}
   - {id: topic-other-root,  rule: TOP-1, root: lab, namespace: home, name: status,  device: Adler, topic: "lab/home/Adler/status"}
+  - {id: topic-info,         rule: TOP-1, since: "1.2", root: nm, namespace: home, name: info,           device: Adler, topic: "nm/home/Adler/info"}
+  - {id: topic-telemetry,    rule: TOP-1, since: "1.2", root: nm, namespace: home, name: telemetry_system, device: Adler, topic: "nm/home/Adler/telemetry/system"}
+  - {id: topic-controlled,   rule: TOP-1, since: "1.2", root: nm, namespace: home, name: controlled_in,  device: Adler, caller: abc, topic: "nm/home/Adler/console/controlled/abc/in"}
+  - {id: topic-all-console,  rule: TOP-1, since: "1.2", root: nm, namespace: home, name: all_console_in, device: null, topic: "nm/home/all/console/in"}
+  - {id: topic-time,         rule: TOP-1, since: "1.2", root: nm, namespace: home, name: time,           device: null, topic: "nm/home/Control/time"}
   - id: topic-longest
     about: the longest names under the default root still fit
     rule: TOP-2

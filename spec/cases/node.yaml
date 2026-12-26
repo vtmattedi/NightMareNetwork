@@ -1,0 +1,75 @@
+# Kinds, bridges, presence, info, console, configs and time. All since 1.2.
+# what: status, behaviour -> as in identity.yaml
+# what: info      -> is this info document correct?
+# what: presence  -> what does a reader show, at time `now`, for a status it received at `received`?
+# what: telemetry -> is this telemetry/system document correct?
+kind: identity
+cases:
+  - {id: kind-service, rule: KIND-1, since: "1.2", what: status, document: {address: vacuum, online: true, kind: service, target: {reachable: true}}, valid: true}
+  - {id: kind-bridge, rule: KIND-1, since: "1.2", what: status, document: {address: zigbee, online: true, kind: bridge}, valid: true}
+  - {id: kind-unknown, rule: KIND-1, since: "1.2", what: behaviour, when: "a status arrives with kind teleporter", then: "the reader treats the node as a plain device"}
+  - {id: kind-service-is-the-node, rule: KIND-2, since: "1.2", what: behaviour, when: "the vacuum adapter runs", then: "the network has one node, the vacuum, with kind service"}
+
+  - {id: bridge-own-node, rule: BRIDGE-1, since: "1.2", what: behaviour, when: "a Zigbee bridge has three paired devices", then: "the network has four nodes: the bridge and three it hosts"}
+  - {id: bridge-hosted-device, rule: BRIDGE-2, since: "1.2", what: status, document: {address: zb-00158d0001a2b3c4, online: true, host: zigbee, via: {transport: ZIGBEE, gateway: zigbee}}, valid: true}
+  - {id: bridge-out, rule: BRIDGE-3, since: "1.2", what: behaviour, when: "a bridge shows Sherlock to Zigbee as a light and a temperature sensor", then: "it subscribes to Sherlock as a consumer and publishes nothing under Sherlock"}
+  - {id: bridge-loop, rule: BRIDGE-4, since: "1.2", what: behaviour, when: "a bridge to Zigbee sees a node whose via.transport is ZIGBEE", then: "it does not send it to Zigbee"}
+
+
+
+  - {id: info-service, rule: INFO-1, since: "1.2", what: info, document: {runtime: {type: container, language: "python 3.12"}, represents: {vendor: Xiaomi, model: xiaomi.vacuum.ov51gl, firmware: "4.5.6"}}, valid: true}
+  - {id: info-robot-firmware, rule: INFO-2, since: "1.2", what: behaviour, when: "the vacuum adapter reads the firmware version of the robot", then: "it goes in represents.firmware, not in build.firmware_version"}
+
+  - {id: target-unreachable, rule: TGT-1, since: "1.2", what: status, document: {address: vacuum, online: true, kind: service, target: {reachable: false, reason: no_response}}, valid: true}
+  - {id: target-missing, rule: TGT-1, since: "1.2", what: status, document: {address: vacuum, online: true, kind: service}, valid: false}
+  - {id: target-on-hosted, rule: TGT-2, since: "1.2", what: status, document: {address: zb-00158d0001a2b3c4, online: true, host: zigbee, target: {reachable: true}}, valid: false}
+  - {id: presence-target, rule: TGT-3, since: "1.2", what: presence, document: {address: vacuum, online: true, kind: service, target: {reachable: false}}, received: 1000, now: 1000, shows: target_unreachable}
+  - {id: presence-service-dead, rule: TGT-3, since: "1.2", what: presence, document: {address: vacuum, online: false, kind: service, target: {reachable: true}}, received: 1000, now: 1000, shows: offline}
+
+
+  - {id: send-offline, rule: SEND-1, since: "1.2", what: behaviour, when: "a person changes a value of a node that is offline or asleep", then: "the sender does not publish the set, and says why"}
+  - {id: send-not-held, rule: SEND-2, since: "1.2", what: behaviour, when: "a set reaches a gateway for a child that is asleep", then: "the gateway drops it, and the child does not get it on waking"}
+  - {id: dep-stale, rule: DEP-1, since: "1.2", what: behaviour, when: "the door sensor an AC controller depends on becomes stale while it last said closed", then: "the controller treats the door as unknown and uses its own fallback"}
+
+  - {id: con-ping, rule: CON-2, since: "1.2", what: behaviour, when: "PING arrives on console/in", then: "PONG is published on console/out"}
+  - {id: con-help, rule: CON-1, since: "1.2", what: behaviour, when: "HELP arrives on console/in", then: "the answer names at least PING, STATUS, INFO and HELP"}
+  - {id: con-controlled, rule: CON-3, since: "1.2", what: behaviour, when: "PING arrives on console/controlled/abc/in", then: "PONG is published on console/controlled/abc/out, not retained"}
+  - {id: con-retained, rule: CON-4, since: "1.2", what: behaviour, when: "a retained REBOOT arrives on console/in", then: "nothing runs and nothing is published"}
+  - {id: con-config, rule: CON-5, since: "1.2", what: behaviour, when: "CONFIG LIST JSON arrives at a node with configs", then: "the node answers it"}
+  - {id: cfg-list, rule: CFG-1, since: "1.2", what: behaviour, when: "CONFIG LIST JSON arrives and heartbeat:period is 15", then: "the answer has name heartbeat:period, type integer, require_reboot false and value 15 as text"}
+  - {id: cfg-get, rule: CFG-2, since: "1.2", what: behaviour, when: "CONFIG GET heartbeat:period arrives", then: "the answer is 15"}
+  - {id: cfg-set, rule: CFG-3, since: "1.2", what: behaviour, when: "CONFIG SET heartbeat:period 30 arrives", then: "the value is 30, and still is after a restart"}
+  - {id: cfg-set-bad, rule: CFG-3, since: "1.2", what: behaviour, when: "CONFIG SET heartbeat:period soon arrives", then: "the value is unchanged"}
+  - {id: cfg-manifest, rule: CFG-4, since: "1.2", what: behaviour, when: "CONFIG MANIFEST arrives and the only config is the integer heartbeat:period", then: "the answer is the Base64 of [1, 1, [[heartbeat:period, 2, false]]]"}
+
+  - {id: tel-uptime-only, rule: TEL-1, since: "1.2", what: telemetry, document: {uptime_ms: 1000}, valid: true}
+  - {id: tel-no-uptime,   rule: TEL-1, since: "1.2", what: telemetry, document: {free_heap_bytes: 1000}, valid: false}
+  - {id: tel-hosted, rule: TEL-2, since: "1.2", what: behaviour, when: "a bridge hosts a Zigbee bulb", then: "nothing is published under the telemetry topics of the bulb"}
+
+  - {id: time-first-answers, rule: TIME-2, since: "1.2", what: behaviour, when: "a node behind gateways G1 and G2 asks for the time, and G1 has a valid clock", then: "G1 answers, and G2 never sees the request"}
+  - {id: time-goes-up, rule: TIME-3, since: "1.2", what: behaviour, when: "the same node asks, G1 has no valid clock and G2 has one", then: "G1 passes the request up and G2 answers"}
+  - {id: time-reaches-broker, rule: TIME-3, since: "1.2", what: behaviour, when: "the same node asks and no gateway has a valid clock", then: "the request is published to the broker"}
+  - {id: time-retained, rule: TIME-4, since: "1.2", what: behaviour, when: "a retained Control/time arrives", then: "the clock does not change"}
+
+  - {id: host-repaired, rule: HOST-7, since: "1.2", what: behaviour, when: "bridge B pairs a device whose status names bridge A", then: "B publishes its status with host B, and readers go by that"}
+  - {id: host-lost, rule: HOST-8, since: "1.2", what: behaviour, when: "bridge A sees the status of a device it hosted name bridge B", then: "A publishes nothing more for it, not even offline"}
+  - {id: addr-replacement, rule: ADDR-1, since: "1.2", what: behaviour, when: "a board with hardware H2 takes the address adler, whose status is online with hardware H1", then: "it publishes its status, manifest and states as usual"}
+  - {id: addr-leftover, rule: ADDR-2, since: "1.2", what: behaviour, when: "a node connects and finds retained state at its address for fan, which it does not have", then: "it publishes an empty retained state for fan"}
+
+  - {id: sleep-start, rule: SLEEP-1, since: "1.2", what: behaviour, when: "a node goes to sleep for an hour", then: "it publishes its status with online true and asleep, disconnects cleanly, and no Last Will is published"}
+  - {id: sleep-wake, rule: SLEEP-1, since: "1.2", what: behaviour, when: "a sleeping node wakes and connects", then: "it publishes its status with online true and no asleep"}
+  - {id: sleep-periodic, rule: SLEEP-2, since: "1.2", what: status, document: {address: soil, online: true, asleep: {since: 10000, ttl_s: 3600}}, valid: true}
+  - {id: sleep-no-clock, rule: SLEEP-2, since: "1.2", what: status, document: {address: soil, online: true, asleep: {ttl_s: 3600}}, valid: true}
+  - {id: sleep-on-demand, rule: SLEEP-2, since: "1.2", what: status, document: {address: remote, online: true, asleep: {since: 10000}}, valid: true}
+  - {id: sleep-offline, rule: SLEEP-1, since: "1.2", what: status, document: {address: soil, online: false, asleep: {since: 10000, ttl_s: 3600}}, valid: false}
+  - {id: sleep-zero-ttl, rule: SLEEP-2, since: "1.2", what: status, document: {address: soil, online: true, asleep: {ttl_s: 0}}, valid: false}
+  - {id: sleep-not-edited, rule: SLEEP-3, since: "1.2", what: behaviour, when: "a sleeping node behind a gateway passes twice its ttl_s", then: "the gateway publishes nothing for it, and each reader shows it offline"}
+  - {id: presence-asleep, rule: SLEEP-4, since: "1.2", what: presence, document: {address: soil, online: true, asleep: {since: 10000, ttl_s: 3600}}, received: 10000, now: 17199, shows: asleep}
+  - {id: presence-overslept, rule: SLEEP-4, since: "1.2", what: presence, document: {address: soil, online: true, asleep: {since: 10000, ttl_s: 3600}}, received: 10000, now: 17200, shows: offline}
+  - {id: presence-late-reader, rule: SLEEP-4, since: "1.2", what: presence, document: {address: soil, online: true, asleep: {since: 10000, ttl_s: 3600}}, received: 20000, now: 20000, shows: offline}
+  - {id: presence-no-clock, rule: SLEEP-4, since: "1.2", what: presence, document: {address: soil, online: true, asleep: {ttl_s: 3600}}, received: 20000, now: 27199, shows: asleep}
+  - {id: presence-no-clock-over, rule: SLEEP-4, since: "1.2", what: presence, document: {address: soil, online: true, asleep: {ttl_s: 3600}}, received: 20000, now: 27200, shows: offline}
+  - {id: presence-on-demand, rule: SLEEP-4, since: "1.2", what: presence, document: {address: remote, online: true, asleep: {since: 10000}}, received: 10000, now: 99999999, shows: asleep}
+  - {id: presence-died-awake, rule: SLEEP-4, since: "1.2", what: presence, document: {address: soil, online: false}, received: 10000, now: 10001, shows: offline}
+
+  - {id: con-hosted, rule: CON-1, since: "1.2", what: behaviour, when: "PING arrives on the console of a hosted node", then: "its bridge may answer or ignore it"}

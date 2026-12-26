@@ -29,9 +29,32 @@ def check_identity(case, spec, types):
         valid = "address" in document and "online" in document
         if "host" in document:
             valid = valid and document["host"] != document["address"] and "software" not in document
+            valid = valid and "target" not in document
+        kind = document.get("kind")
+        valid = valid and (kind is None or kind in spec["documents"]["status"]["kinds"])
+        valid = valid and ("target" in document) == (kind == "service")
+        if "asleep" in document:
+            valid = valid and document["online"] and document["asleep"].get("ttl_s", 1) > 0
         if "software" in document:
             valid = valid and re.fullmatch(pattern, document["software"]["id"]) is not None
         return None if valid == case["valid"] else "valid does not match the status rules"
+    if what in ("info", "telemetry"):
+        required = spec["documents"]["info" if what == "info" else "telemetry_system"].get("required", {})
+        valid = set(required) <= set(case["document"])
+        return None if valid == case["valid"] else "valid does not match nmnw.yaml"
+    if what == "presence":
+        document, asleep = case["document"], case["document"].get("asleep")
+        if not document["online"]:
+            shows = "offline"
+        elif asleep is not None:
+            limit = spec["timing"]["offline_after_ttls"] * asleep.get("ttl_s", float("inf"))
+            passed = case["now"] - asleep.get("since", case["received"])
+            shows = "asleep" if passed < limit else "offline"
+        elif document.get("target", {}).get("reachable", True):
+            shows = "online"
+        else:
+            shows = "target_unreachable"
+        return None if shows == case["shows"] else f"shows does not match: {shows}"
     if what == "tree":
         nodes = case["nodes"]
 
@@ -107,7 +130,8 @@ def main():
 
             if document["kind"] == "topic":
                 template = spec["topics"]["paths"][case["name"]]["path"]
-                relative = template.format(device=case["device"], resource=case.get("resource"))
+                relative = template.format(device=case["device"], resource=case.get("resource"),
+                                           caller=case.get("caller"))
                 prefix = ""
                 if case["namespace"]:
                     prefix = spec["topics"]["prefix"].format(**case)

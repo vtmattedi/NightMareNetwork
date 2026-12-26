@@ -1,6 +1,6 @@
-# NightMare Network specification 1.1
+# NightMare Network specification 1.2
 
-What a node has to do to be part of the network, in a form any language can implement. Version 1.0 described what the C++ library did; 1.1 adds identity, hosted nodes, types and the TCP link. Everything in 1.1 is additive: a 1.0 node needs no change.
+What a node has to do to be part of the network, in a form any language can implement. Version 1.0 described what the C++ library did; 1.1 adds identity, hosted nodes, types and the TCP link; 1.2 adds bridges, sleeping nodes, info, telemetry, the console, configs and time. A reader still understands older nodes, but a node claims 1.2 only when it follows every rule.
 
 It has three layers: **Types** (what a thing is), **Core** (what a node publishes and how it behaves) and **Links** (how messages travel).
 
@@ -17,15 +17,15 @@ It has three layers: **Types** (what a thing is), **Core** (what a node publishe
 
 1. Generate the data from `nmnw.yaml`. Do not copy constants by hand.
 2. Write the behaviour in your language, following `rules.yaml`.
-3. Run every file in `cases/` against your code. An implementation conforms to 1.0 when all cases pass.
+3. Run every file in `cases/` against your code. An implementation conforms to a version when every case up to it passes.
 
 No generator or case runner exists yet.
 
 ## Scope
 
-The spec covers presence (status), identity, the resource manifest, values (state, set), actions (invoke), events, types and the TCP link.
+The spec covers presence (status), identity, the resource manifest, values (state, set), actions (invoke), events, types, the TCP link, bridges, sleeping nodes, device info, system telemetry, the console, configs and time.
 
-Not covered yet: the console and commands, configs, jobs, device info, telemetry, the hardware document, the consume manifest, gateway documents, OTA and the [ESP-NOW link](../docs/modules/espnow-protocol.md). For these the [docs](../docs/) and the C++ remain the reference.
+Not covered yet: jobs, network telemetry, the hardware document, the consume manifest, gateway documents, OTA and the [ESP-NOW link](../docs/modules/espnow-protocol.md). For these the [docs](../docs/) and the C++ remain the reference.
 
 ## Arguments
 
