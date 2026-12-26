@@ -15,6 +15,8 @@ std::string statusTopic();
 std::string networkTopic();
 std::string clientsTopic();
 std::string statusJson(bool online);
+// The offline status in its shortest form: an ESP-NOW Last Will is one frame.
+std::string offlineWillJson();
 std::string networkJson(bool online);
 std::string clientsJson(const std::vector<GatewayChild> &children);
 }

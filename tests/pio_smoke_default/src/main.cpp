@@ -388,26 +388,20 @@ void setup()
     candidate.ssid = "lab";
     candidate.bssid = "aa:bb:cc:dd:ee:ff";
     candidate.channel = 6;
-    NightMare::GatewayRadioContext radio;
-    radio.ssid = "lab";
-    radio.bssid = "aa:bb:cc:dd:ee:ff";
-    radio.channel = 6;
     const bool remoteProbable = NightMare::GatewayCandidateProbable(
-        candidate, NightMare::MqttProfile::REMOTE, radio);
+        candidate, NightMare::MqttProfile::REMOTE);
     const bool localUplinkRequired = !NightMare::GatewayCandidateProbable(
-        candidate, NightMare::MqttProfile::LOCAL, radio);
+        candidate, NightMare::MqttProfile::LOCAL);
     candidate.remoteMqttReady = false;
     const bool downUplinkIneligible = !NightMare::GatewayCandidateProbable(
-        candidate, NightMare::MqttProfile::REMOTE, radio);
+        candidate, NightMare::MqttProfile::REMOTE);
     candidate.remoteMqttReady = true;
-    radio.bssid = "11:22:33:44:55:66";
-    const bool bssidPreferred = !NightMare::GatewayCandidateProbable(
-        candidate, NightMare::MqttProfile::REMOTE, radio);
+    candidate.ssid = "";
     candidate.bssid = "";
-    const bool ssidChannelFallback = NightMare::GatewayCandidateProbable(
-        candidate, NightMare::MqttProfile::REMOTE, radio);
+    const bool ethernetGateway = NightMare::GatewayCandidateProbable(
+        candidate, NightMare::MqttProfile::REMOTE);
     smokeState.setFlag("gateway_candidate_policy", remoteProbable && localUplinkRequired &&
-                       downUplinkIneligible && bssidPreferred && ssidChannelFallback);
+                       downUplinkIneligible && ethernetGateway);
     const bool stickyWithoutTarget = NightMare::ResolveNetworkRoute(
         NightMare::ConnectionType::ESP_NOW, NightMare::ConnectionType::MQTT,
         true, false, false) == NightMare::ConnectionType::MQTT;

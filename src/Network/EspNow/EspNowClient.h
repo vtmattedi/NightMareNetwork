@@ -1,6 +1,6 @@
 #pragma once
 #include <NightMare/Features.h>
-#if NM_NETWORK_ESPNOW
+#if NM_NETWORK_ESPNOW || NM_GATEWAY_ESPNOW_UPLINK
 
 // ESP-IDF only. Client for the Nightmare Gateway's ESP-NOW protocol; the wire
 // contract is in docs/modules/espnow-protocol.md.
@@ -22,6 +22,8 @@
 
 namespace NightMare::EspNowClient
 {
+constexpr size_t MaxTopicLength = 63; // 6-bit length in the message encoding
+
 enum class State : uint8_t
 {
     STOPPED,
@@ -82,4 +84,4 @@ bool publish(const char *topic, const uint8_t *payload, size_t length,
              bool retained = false);
 }
 
-#endif // NM_NETWORK_ESPNOW
+#endif // NM_NETWORK_ESPNOW || NM_GATEWAY_ESPNOW_UPLINK

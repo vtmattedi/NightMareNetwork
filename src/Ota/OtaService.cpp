@@ -58,6 +58,8 @@ constexpr uint16_t ThisChipId = ESP_CHIP_ID_ESP32C6;
 constexpr uint16_t ThisChipId = ESP_CHIP_ID_ESP32H2;
 #elif defined(CONFIG_IDF_TARGET_ESP32P4)
 constexpr uint16_t ThisChipId = ESP_CHIP_ID_ESP32P4;
+#elif defined(CONFIG_IDF_TARGET_ESP32S31)
+constexpr uint16_t ThisChipId = ESP_CHIP_ID_ESP32S31;
 #else
 #error "NM_ENABLE_OTA_STREAM: unknown chip target"
 #endif

@@ -1,0 +1,212 @@
+#include "espNowUplink.h"
+#if NM_GATEWAY_ESPNOW_UPLINK
+
+#include <Core/Logs.h>
+#include <Gateway/GatewayState.h>
+#include <Network/EspNow/EspNowClient.h>
+#include <atomic>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
+#include <new>
+#include <string>
+
+namespace
+{
+namespace Client = NightMare::EspNowClient;
+
+constexpr const char *TAG = "uplink";
+constexpr uint32_t TaskStack = 6144;
+constexpr UBaseType_t TaskPriority = 4; // below the gateway task, which feeds it
+constexpr uint32_t SetupRetryMs = 2000;
+constexpr int SendTries = 3;
+
+QueueHandle_t s_queue = nullptr;
+TaskHandle_t s_task = nullptr;
+std::atomic<bool> s_sessionUp{false}; // the parent accepted us
+std::atomic<bool> s_ready{false};     // and has our state and our filters
+std::atomic<uint32_t> s_unsent{0};    // queued or being sent
+uint32_t s_nextSetupMs = 0;
+
+uint32_t nowMs()
+{
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000);
+}
+
+void wake()
+{
+    if (s_task != nullptr)
+        xTaskNotifyGive(s_task);
+}
+
+// ESP-NOW client task.
+void onState(Client::State state)
+{
+    const bool up = state == Client::State::CONNECTED;
+    if (!up)
+        s_ready = false;
+    s_sessionUp = up;
+    wake();
+}
+
+// ESP-NOW receive task.
+void onMessage(const char *topic, const uint8_t *payload, size_t length, bool retained)
+{
+    NightMare::Message message;
+    message.topic = topic;
+    message.payload.assign(payload, payload + length);
+    message.persistent = retained;
+    message.direction = NightMare::Direction::REMOTE_TO_LOCAL;
+    GatewayUplink_deliver(std::move(message));
+}
+
+bool send(const NightMare::Message &message)
+{
+    for (int attempt = 0; attempt < SendTries && s_sessionUp; ++attempt)
+        if (Client::publish(message.topic.c_str(), message.payload.data(), message.payload.size(), message.persistent))
+            return true;
+    return false;
+}
+
+// One wildcard per kind of request instead of one filter per node: the parent
+// keeps 32 filters for a session, and a few Zigbee devices would use them up.
+bool subscribeAll()
+{
+    const std::string own = GatewayState::id() + "/#";
+    const char *const filters[] = {
+        "+/resource/+/set", "+/resource/+/invoke", own.c_str(), "all/console/in", "Control/time",
+    };
+    for (const char *filter : filters)
+        if (!Client::subscribe(filter))
+            return false;
+    return true;
+}
+
+// Our state goes up before we subscribe, so the parent's retained replay cannot
+// overwrite it.
+void openSession()
+{
+    if (static_cast<int32_t>(nowMs() - s_nextSetupMs) < 0)
+        return;
+    if (GatewayUplink_prepareSession(send) && subscribeAll())
+    {
+        s_ready = true;
+        LOG(TAG, "Joined the parent gateway, session %u", Client::sessionId());
+        return;
+    }
+    if (s_sessionUp)
+        LOG_WARNING(TAG, "The parent did not take our state; trying again");
+    s_nextSetupMs = nowMs() + SetupRetryMs;
+}
+
+void drainQueue()
+{
+    NightMare::Message *message = nullptr;
+    while (s_ready && xQueueReceive(s_queue, &message, 0) == pdTRUE)
+    {
+        if (!send(*message))
+            LOG_WARNING(TAG, "Lost '%s'", message->topic.c_str());
+        delete message;
+        --s_unsent;
+    }
+}
+
+void uplinkTask(void *)
+{
+    while (true)
+    {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+        espNowUplink_process();
+    }
+}
+
+void start()
+{
+    if (s_queue == nullptr)
+        s_queue = xQueueCreate(NM_GATEWAY_ESPNOW_UPLINK_QUEUE, sizeof(NightMare::Message *));
+    if (s_queue == nullptr ||
+        (s_task == nullptr && xTaskCreate(uplinkTask, "EspNowUplink", TaskStack, nullptr, TaskPriority, &s_task) != pdPASS))
+    {
+        LOG_ERROR(TAG, "No memory for the ESP-NOW uplink");
+        return;
+    }
+    Client::onState(onState);
+    Client::onMessage(onMessage);
+    // The client repeats the will to the parent in every new session.
+    const std::string will = GatewayState::offlineWillJson();
+    if (!Client::setLastWill(GatewayState::statusTopic().c_str(), reinterpret_cast<const uint8_t *>(will.data()),
+                             will.size(), true))
+        LOG_ERROR(TAG, "The Last Will does not fit one frame: this gateway will not be shown offline");
+    s_nextSetupMs = nowMs();
+    if (!Client::begin())
+        LOG_ERROR(TAG, "The ESP-NOW client did not start");
+}
+
+void stop()
+{
+    s_ready = false;
+    Client::end(); // says goodbye, so the parent publishes no will
+    s_sessionUp = false;
+}
+
+bool connected()
+{
+    return s_ready;
+}
+
+bool publish(NightMare::Message message)
+{
+    if (!s_ready || s_queue == nullptr)
+        return false;
+    if (message.topic.empty() || message.topic.size() > NightMare::EspNowClient::MaxTopicLength)
+    {
+        LOG_WARNING(TAG, "'%s' is too long a topic for ESP-NOW", message.topic.c_str());
+        return false;
+    }
+    NightMare::Message *copy = new (std::nothrow) NightMare::Message(std::move(message));
+    if (copy == nullptr)
+        return false;
+    ++s_unsent;
+    if (xQueueSend(s_queue, &copy, 0) != pdTRUE)
+    {
+        --s_unsent;
+        LOG_WARNING(TAG, "Queue full, dropping '%s'", copy->topic.c_str());
+        delete copy;
+        return false;
+    }
+    wake();
+    return true;
+}
+
+// subscribeAll() already covers what the gateway and its nodes need.
+bool acceptFilter(const char *)
+{
+    return true;
+}
+
+bool flush(uint32_t timeoutMs)
+{
+    const uint32_t start = nowMs();
+    while (s_unsent != 0 && s_ready && nowMs() - start < timeoutMs)
+        vTaskDelay(pdMS_TO_TICKS(10));
+    return s_unsent == 0;
+}
+}
+
+void espNowUplink_process()
+{
+    if (s_sessionUp && !s_ready)
+        openSession();
+    drainQueue();
+}
+
+const GatewayUplink &espNow_uplink()
+{
+    static const GatewayUplink uplink = {
+        "espnow", start, stop, connected, publish, acceptFilter, acceptFilter, 0, flush,
+    };
+    return uplink;
+}
+
+#endif // NM_GATEWAY_ESPNOW_UPLINK

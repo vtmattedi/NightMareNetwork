@@ -248,9 +248,10 @@ the states the services publish, so a transition a service never publishes
 ## Gateway candidate and sticky fallback
 
 NMNW subscribes to retained `+/gateway/network` announcements. A candidate is
-probable only when it is online, ESP-NOW-ready, ready for the selected MQTT
-route class (`REMOTE` or `LOCAL`), and radio-compatible. BSSID equality is
-preferred; otherwise SSID and channel must match. The announcement is only
+probable only when it is online, ESP-NOW-ready and ready for the selected MQTT
+route class (`REMOTE` or `LOCAL`). Its access point and channel are not
+compared: a gateway on Ethernet has no access point, and the session below
+already proves the radios reach each other. The announcement is only
 readiness evidence. The ESP-NOW PSK handshake authenticates the gateway, and
 the beacon's stable gateway id must match the announcement before routing may
 switch from healthy MQTT.

@@ -5,6 +5,8 @@
 #endif
 #include <Gateway/EspNow/espBroker.h>
 #include <Gateway/Uplink/GatewayUplink.h>
+#include <Gateway/Uplink/espNowUplink.h>
+#include <string.h>
 #include <Gateway/GatewayIngress.h>
 #if NM_GATEWAY_TCP
 #include <Gateway/Tcp/tcpIngress.h>
@@ -566,7 +568,11 @@ void espBroker_onMessage(NightMare::Device *device, NightMare::Message message)
 
     if (topicMatchesPattern(message.topic, "+/status"))
     {
-        std::string name = message.topic.substr(0, message.topic.size() - 7);
+        // The Last Will says who the session is. A gateway behind this one
+        // publishes the status of its nodes too, and those must not rename it.
+        const bool named = device != nullptr && topicMatchesPattern(device->lastWillMessage().topic, "+/status");
+        const std::string &source = named ? device->lastWillMessage().topic : message.topic;
+        std::string name = source.substr(0, source.size() - 7);
         // Do something with the status update, e.g., update a display or trigger an action.
         if (device)
         {
@@ -867,6 +873,8 @@ static bool uplinkReady()
 {
 #if NM_GATEWAY_MQTT
     return ipReady() && mqttClockReady();
+#elif NM_GATEWAY_ESPNOW_UPLINK
+    return true; // it needs only the radio, which is up in the Running state
 #else
     return false;
 #endif
@@ -1263,6 +1271,10 @@ bool NightMareGateway_init(const NightMareGatewayConfig &config)
         mqtt_configure(config.mqttConfig);
         s_uplink = &mqtt_uplink();
     }
+#endif
+#if NM_GATEWAY_ESPNOW_UPLINK
+    if (config.espnowUplink)
+        s_uplink = &espNow_uplink();
 #endif
     if (s_espnowEnabled)
     {

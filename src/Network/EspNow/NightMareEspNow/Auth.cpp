@@ -1,6 +1,6 @@
 #include "Auth.h"
+#include <Core/Crypto.h>
 #include <esp_random.h>
-#include <mbedtls/md.h>
 #include <string.h>
 
 // Shared byte for byte by the gateway and the NightMareNetwork client.
@@ -16,7 +16,7 @@ namespace NightMare::EspNowAuth
         constexpr char GoodbyeLabel[] = "NM-BYE";
         constexpr size_t MaxLabelLength = 8;
         constexpr size_t MaxNsFieldLength = 1 + MaxNamespaceLength; // length byte + ID
-        constexpr size_t Sha256Size = 32;
+        using Crypto::Sha256Size;
 
         void putLe64(uint8_t *out, uint64_t value)
         {
@@ -32,9 +32,7 @@ namespace NightMare::EspNowAuth
             if (psk == nullptr || pskLength == 0)
                 return false;
             uint8_t digest[Sha256Size];
-            const mbedtls_md_info_t *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-            const bool ok = sha256 != nullptr &&
-                            mbedtls_md_hmac(sha256, psk, pskLength, message, messageLength, digest) == 0;
+            const bool ok = Crypto::hmacSha256(psk, pskLength, message, messageLength, digest);
             if (ok)
                 memcpy(out, digest, outLength);
             wipe(digest, sizeof(digest));
@@ -152,9 +150,7 @@ namespace NightMare::EspNowAuth
         if (nsId == nullptr || nsIdLength == 0)
             return 0;
         uint8_t digest[Sha256Size];
-        const mbedtls_md_info_t *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-        if (sha256 == nullptr ||
-            mbedtls_md(sha256, reinterpret_cast<const uint8_t *>(nsId), nsIdLength, digest) != 0)
+        if (!Crypto::sha256(reinterpret_cast<const uint8_t *>(nsId), nsIdLength, digest))
             return 0;
         uint32_t tag = 0;
         for (size_t i = 0; i < 4; ++i) // digest[0] is the low byte: wire bytes = digest bytes

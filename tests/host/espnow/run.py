@@ -19,6 +19,7 @@ ROOT = HERE.parents[2]
 SRC = ROOT / "src"
 
 SOURCES = [
+    "Gateway/Uplink/espNowUplink.cpp",
     "Gateway/EspNow/espBroker.cpp",
     "Gateway/EspNow/espDeviceManager.cpp",
     "Gateway/EspNow/Reassembly.cpp",

@@ -8,8 +8,10 @@
 
 #include "NmTcpCodec.h"
 #if NM_GATEWAY_TCP
+#include <Core/Crypto.h>
+#if !NM_CRYPTO_PSA
 #include <mbedtls/gcm.h>
-#include <mbedtls/md.h>
+#endif
 #include <string.h>
 
 namespace NightMare::TcpLink
@@ -72,10 +74,19 @@ void putFrameStart(const Header &header, uint8_t version, size_t length, uint8_t
 
 constexpr size_t NonceSize = 12;
 
+#if NM_CRYPTO_PSA
+constexpr psa_algorithm_t SealAlgorithm = PSA_ALG_GCM; // full 16-byte tag
+
+psa_key_id_t &keyId(uint8_t *storage)
+{
+    return *reinterpret_cast<psa_key_id_t *>(storage);
+}
+#else
 mbedtls_gcm_context *gcm(uint8_t *storage)
 {
     return reinterpret_cast<mbedtls_gcm_context *>(storage);
 }
+#endif
 
 void makeNonce(uint64_t sequence, uint8_t nonce[NonceSize])
 {
@@ -107,8 +118,7 @@ bool deriveKey(const char *label, const uint8_t *key, size_t keyLength, const Au
     put64(message + used, context.gatewayNonce);
     used += 8;
 
-    const mbedtls_md_info_t *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    const bool ok = sha256 != nullptr && mbedtls_md_hmac(sha256, key, keyLength, message, used, out) == 0;
+    const bool ok = Crypto::hmacSha256(key, keyLength, message, used, out);
     Auth::wipe(message, sizeof(message));
     return ok;
 }
@@ -169,27 +179,49 @@ bool encodePlain(const Header &header, uint8_t version, const uint8_t *data, uin
 
 Cipher::Cipher()
 {
+#if NM_CRYPTO_PSA
+    keyId(context_) = PSA_KEY_ID_NULL;
+#else
     static_assert(sizeof(mbedtls_gcm_context) <= ContextSize, "enlarge Cipher::ContextSize");
     static_assert(alignof(mbedtls_gcm_context) <= 8, "realign Cipher::context_");
     mbedtls_gcm_init(gcm(context_));
+#endif
 }
 
 Cipher::~Cipher()
 {
-    mbedtls_gcm_free(gcm(context_)); // zeroizes the context
+    clear();
+#if !NM_CRYPTO_PSA
+    mbedtls_gcm_free(gcm(context_));
+#endif
 }
 
 bool Cipher::init(const uint8_t key[KeySize])
 {
     clear();
+#if NM_CRYPTO_PSA
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
+    psa_set_key_bits(&attributes, KeySize * 8);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
+    psa_set_key_algorithm(&attributes, SealAlgorithm);
+    ready_ = psa_crypto_init() == PSA_SUCCESS &&
+             psa_import_key(&attributes, key, KeySize, &keyId(context_)) == PSA_SUCCESS;
+#else
     ready_ = mbedtls_gcm_setkey(gcm(context_), MBEDTLS_CIPHER_ID_AES, key, KeySize * 8) == 0;
+#endif
     return ready_;
 }
 
 void Cipher::clear()
 {
-    mbedtls_gcm_free(gcm(context_));
+#if NM_CRYPTO_PSA
+    psa_destroy_key(keyId(context_)); // wipes it; the null key is fine too
+    keyId(context_) = PSA_KEY_ID_NULL;
+#else
+    mbedtls_gcm_free(gcm(context_)); // zeroizes the context
     mbedtls_gcm_init(gcm(context_));
+#endif
     sequence_ = 0;
     ready_ = false;
 }
@@ -203,10 +235,19 @@ bool Cipher::seal(const Header &header, uint8_t version, const uint8_t *data, ui
     uint8_t nonce[NonceSize];
     makeNonce(sequence_, nonce);
     uint8_t *body = out + DataOffset;
+#if NM_CRYPTO_PSA
+    size_t written = 0;
+    if (psa_aead_encrypt(keyId(context_), SealAlgorithm, nonce, sizeof(nonce), out, DataOffset,
+                         header.dataLength != 0 ? data : body, header.dataLength, body,
+                         header.dataLength + TagSize, &written) != PSA_SUCCESS ||
+        written != header.dataLength + TagSize)
+        return false;
+#else
     // mbedTLS wants valid pointers even for an empty payload.
     if (mbedtls_gcm_crypt_and_tag(gcm(context_), MBEDTLS_GCM_ENCRYPT, header.dataLength, nonce, sizeof(nonce), out, DataOffset,
                                   header.dataLength != 0 ? data : body, body, TagSize, body + header.dataLength) != 0)
         return false;
+#endif
     sequence_++;
     return true;
 }
@@ -223,9 +264,17 @@ Check Cipher::open(uint8_t *frame, size_t size, uint8_t version, Header &header)
     uint8_t nonce[NonceSize];
     makeNonce(sequence_, nonce);
     uint8_t *body = frame + DataOffset;
+#if NM_CRYPTO_PSA
+    size_t written = 0;
+    if (psa_aead_decrypt(keyId(context_), SealAlgorithm, nonce, sizeof(nonce), frame, DataOffset, body,
+                         header.dataLength + TagSize, body, header.dataLength, &written) != PSA_SUCCESS ||
+        written != header.dataLength)
+        return Check::Forged;
+#else
     if (mbedtls_gcm_auth_decrypt(gcm(context_), header.dataLength, nonce, sizeof(nonce), frame, DataOffset,
                                  body + header.dataLength, TagSize, body, body) != 0)
         return Check::Forged;
+#endif
     sequence_++;
     return Check::Ok;
 }

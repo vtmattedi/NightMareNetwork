@@ -308,3 +308,19 @@ later expires.
   retained value.
 - The application's `OnMessage` on a gateway receives only topics matching its
   `Subscribe()` filters: the gateway's broker carries the whole network.
+
+## ESP-NOW uplink
+
+With `NM_GATEWAY_ESPNOW_UPLINK 1` a gateway reaches the network through a parent
+gateway instead of a broker. It needs only the radio: no Wi-Fi network and no IP
+address. It searches every channel for the parent and follows it if it moves.
+
+- It joins like any device, with `NM_ESPNOW_PSK`, and takes one of the parent's 16 sessions.
+- On every new session it sends its Last Will and its retained state, then subscribes to
+  `+/resource/+/set`, `+/resource/+/invoke`, `<id>/#`, `all/console/in` and `Control/time`.
+- Topics are limited to 63 bytes.
+- The parent names the session by its Last Will, so the status of a node behind it does not rename it.
+- The parent publishes only this gateway's Last Will. Readers mark the nodes behind it offline (ID-9).
+
+It is one uplink per build, and cannot be combined with `NM_GATEWAY_ESPNOW` yet: that needs loop
+avoidance between gateways.

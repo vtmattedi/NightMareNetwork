@@ -99,7 +99,7 @@ public:
     void setSequence(uint64_t sequence) { sequence_ = sequence; }
 
 private:
-    // An mbedtls_gcm_context. It is opaque here because its layout depends on
+    // An mbedtls_gcm_context, or a PSA key id with mbedTLS 4. It is opaque here because its layout depends on
     // how mbedTLS was configured, which only NmTcpCodec.cpp arranges to see.
     static constexpr size_t ContextSize = 512;
     alignas(8) uint8_t context_[ContextSize];

@@ -1,5 +1,5 @@
 #include <NightMare/Features.h>
-#if NM_NETWORK_ESPNOW
+#if NM_NETWORK_ESPNOW || NM_GATEWAY_ESPNOW_UPLINK
 
 #include "EspNowClient.h"
 #include "NightMareEspNow/Auth.h"
@@ -25,7 +25,7 @@
 #include <creds.h>
 #endif
 #ifndef NM_ESPNOW_PSK
-#error "NM_NETWORK_ESPNOW needs NM_ESPNOW_PSK (the gateway's ESP-NOW network key) defined in creds.h"
+#error "The ESP-NOW client needs NM_ESPNOW_PSK (the gateway's ESP-NOW network key) defined in creds.h"
 #endif
 static_assert(sizeof(NM_ESPNOW_PSK) - 1 >= NightMare::EspNowAuth::MinPskLength,
               "NM_ESPNOW_PSK must be at least 16 characters");
@@ -41,7 +41,6 @@ namespace NightMare::EspNowClient
         constexpr char TagLink[] = "ESPNOW";  // search, handshake, session state
         constexpr char TagTx[] = "ESPNOW-TX"; // outgoing frames
         constexpr char TagRx[] = "ESPNOW-RX"; // incoming frames
-        constexpr size_t MaxTopicLength = 63; // 6-bit length in the message encoding
         constexpr uint32_t SearchIntervalMs = 3000;   // probe rate on a fixed/AP channel
         constexpr uint32_t HopIntervalMs = 300;       // dwell per channel while hopping
         constexpr uint32_t HandshakeStepMs = 1000;    // CONNECT->CHALLENGE, AUTH->CONNACK
@@ -1563,4 +1562,4 @@ namespace NightMare::EspNowClient
     }
 }
 
-#endif // NM_NETWORK_ESPNOW
+#endif // NM_NETWORK_ESPNOW || NM_GATEWAY_ESPNOW_UPLINK

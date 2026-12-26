@@ -13,6 +13,7 @@
 #include <Gateway/NightMareGateway.h>
 #include <Gateway/GatewayState.h>
 #include <Gateway/HardwareTrace.h>
+#include <Gateway/Uplink/espNowUplink.h>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -149,6 +150,7 @@ static void run(uint32_t ms)
         {
             deliverAir();
             runClient();
+            espNowUplink_process();
             if (espBroker_beaconActive())
                 espBroker_process();
         }
@@ -179,6 +181,24 @@ const std::string &generation()
     static const std::string value = "0123456789abcdef";
     return value;
 }
+std::string statusTopic() { return id() + "/status"; }
+std::string offlineWillJson() { return "offline"; }
+}
+
+// --- The gateway around the uplink ---------------------------------------------------
+
+static std::vector<std::string> s_delivered; // reached the child from its parent
+static bool s_refuseSetup = false;
+
+void GatewayUplink_deliver(Message message)
+{
+    s_delivered.push_back(message.topic + "=" + std::string(message.payload.begin(), message.payload.end()));
+}
+bool GatewayUplink_prepareSession(bool (*publishNow)(const Message &message))
+{
+    if (s_refuseSetup)
+        return false;
+    return publishNow(Message::fromTopicAndPayload(GatewayState::statusTopic(), {'o', 'n'}, true));
 }
 
 // --- Checks ------------------------------------------------------------------------
@@ -512,6 +532,92 @@ static void testRestartReason()
     espBroker_publishWills();
 }
 
+static bool contains(const std::vector<std::string> &list, const std::string &entry)
+{
+    for (const std::string &item : list)
+        if (item == entry)
+            return true;
+    return false;
+}
+
+static Message text(const std::string &topic, const std::string &payload, bool retained = false)
+{
+    return Message::fromTopicAndPayload(topic, std::vector<uint8_t>(payload.begin(), payload.end()), retained);
+}
+
+// A gateway behind a gateway: the real uplink against the real broker.
+static void testGatewayUplink()
+{
+    Client::end();
+    Client::gatewayBackoff.clear();
+    s_air.clear();
+    s_published.clear();
+    startGateway(); // the test before this one shut it down
+    s_nextOwnMac = ClientMac;
+    const GatewayUplink &uplink = espNow_uplink();
+    CHECK(!uplink.connected());
+    CHECK(!uplink.publish(text("zb-1/status", "x")));
+
+    // It is not up until the parent has its state.
+    s_refuseSetup = true;
+    uplink.start();
+    run(8000);
+    CHECK(Client::state() == Client::State::CONNECTED);
+    CHECK(!uplink.connected());
+    s_refuseSetup = false;
+    run(3000);
+    CHECK(uplink.connected());
+    CHECK(contains(s_published, "ESP-NM-GATEWAY/status=on"));
+
+    // Up: a node behind it, by its own name.
+    CHECK(uplink.publish(text("zb-00158d0001a2b3c4/resource/sensor:temperature/state", "21.5", true)));
+    run(200);
+    CHECK(contains(s_published, "zb-00158d0001a2b3c4/resource/sensor:temperature/state=21.5"));
+    CHECK(uplink.flush(100));
+    // A payload of several frames arrives whole.
+    const std::string manifest(1500, 'm');
+    CHECK(uplink.publish(text("zb-00158d0001a2b3c4/manifest/msgpack", manifest, true)));
+    run(200);
+    CHECK(contains(s_published, "zb-00158d0001a2b3c4/manifest/msgpack=" + manifest));
+
+    // Down: requests for any node, and nothing else of theirs.
+    s_delivered.clear();
+    espBroker_broadcastMessage(text("zb-00158d0001a2b3c4/resource/light:power/set", "1"));
+    espBroker_broadcastMessage(text("vacuum/resource/vacuum:go_home/invoke", ""));
+    espBroker_broadcastMessage(text("ESP-NM-GATEWAY/console/in", "PING"));
+    espBroker_broadcastMessage(text("sherlock/resource/led:power/state", "1"));
+    run(200);
+    CHECK(s_delivered.size() == 3);
+    CHECK(contains(s_delivered, "zb-00158d0001a2b3c4/resource/light:power/set=1"));
+    CHECK(contains(s_delivered, "ESP-NM-GATEWAY/console/in=PING"));
+
+    // Limits.
+    CHECK(!uplink.publish(text(std::string(64, 't'), "x")));
+    CHECK(uplink.publish(text(std::string(63, 't'), "x")));
+    for (int i = 1; i < NM_GATEWAY_ESPNOW_UPLINK_QUEUE; ++i)
+        CHECK(uplink.publish(text("burst", "x")));
+    CHECK(!uplink.publish(text("burst", "x"))); // full: refused, not blocked
+    run(200);
+    CHECK(uplink.flush(100));
+
+    // The parent restarts: the uplink returns and sends its state again.
+    closeAndForget();
+    CHECK(!uplink.connected());
+    s_published.clear();
+    startGateway();
+    run(12000);
+    CHECK(uplink.connected());
+    CHECK(contains(s_published, "ESP-NM-GATEWAY/status=on"));
+
+    // The child dies: the parent publishes its Last Will.
+    s_published.clear();
+    espBroker_publishWills();
+    CHECK(contains(s_published, "ESP-NM-GATEWAY/status=offline"));
+
+    uplink.stop();
+    CHECK(!uplink.connected());
+}
+
 int main()
 {
     testBackoff();
@@ -525,6 +631,7 @@ int main()
     testBusyFromStranger();
     testSessionsFull();
     testRestartReason();
+    testGatewayUplink();
     printf("espnow link: %d checks, %d failure(s)\n", s_checks, s_failures);
     return s_failures == 0 ? 0 : 1;
 }

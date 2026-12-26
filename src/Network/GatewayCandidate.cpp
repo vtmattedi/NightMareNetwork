@@ -5,9 +5,6 @@
 
 #include <ArduinoJson.h>
 #include <Core/Logs.h>
-#if NM_ENABLE_WIFI
-#include <Network/WiFiIP/NmWifiEsp.h>
-#endif
 #include <Network/NmConnectionInternal.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -37,9 +34,7 @@ bool topicGatewayId(const std::string &topic, std::string &id)
 }
 }
 
-bool GatewayCandidateProbable(const GatewayCandidateStatus &candidate,
-                              MqttProfile requiredUplink,
-                              const GatewayRadioContext &radio)
+bool GatewayCandidateProbable(const GatewayCandidateStatus &candidate, MqttProfile requiredUplink)
 {
     if (!candidate.known || candidate.id.empty() || !candidate.espNowReady)
         return false;
@@ -47,11 +42,7 @@ bool GatewayCandidateProbable(const GatewayCandidateStatus &candidate,
         return false;
     if (requiredUplink == MqttProfile::LOCAL && !candidate.localMqttReady)
         return false;
-    if (candidate.channel == 0 || radio.channel == 0 || candidate.channel != radio.channel)
-        return false;
-    if (!candidate.bssid.empty() && !radio.bssid.empty())
-        return NightMare::Text::equalsIgnoreCase(candidate.bssid, radio.bssid);
-    return !candidate.ssid.empty() && candidate.ssid == radio.ssid;
+    return true;
 }
 
 bool GatewayCandidateHandleMessage(const std::string &topic, const std::string &payload, bool retained)
@@ -138,14 +129,7 @@ GatewayCandidateStatus GatewayCandidateGet()
 
 bool GatewayCandidateIsProbable(MqttProfile requiredUplink)
 {
-    GatewayRadioContext radio;
-#if NM_ENABLE_WIFI
-    const WiFiInfo wifi = WiFi_info();
-    radio.ssid = wifi.ssid.c_str();
-    radio.bssid = wifi.bssid.c_str();
-    radio.channel = wifi.channel;
-#endif
-    return GatewayCandidateProbable(GatewayCandidateGet(), requiredUplink, radio);
+    return GatewayCandidateProbable(GatewayCandidateGet(), requiredUplink);
 }
 
 bool GatewayCandidateMatchesAuthenticated(const char *gatewayId)

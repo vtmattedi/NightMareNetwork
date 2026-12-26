@@ -22,18 +22,11 @@ struct GatewayCandidateStatus
     uint8_t channel = 0;
 };
 
-struct GatewayRadioContext
-{
-    std::string ssid;
-    std::string bssid;
-    uint8_t channel = 0;
-};
-
 // Pure policy seam used by routing tests. A gateway announcement is only
 // readiness evidence; the ESP-NOW handshake remains the authentication step.
-bool GatewayCandidateProbable(const GatewayCandidateStatus &candidate,
-                              MqttProfile requiredUplink,
-                              const GatewayRadioContext &radio);
+// It also settles whether the radios reach each other, so the access point and
+// the channel are not compared: a gateway on Ethernet has no access point.
+bool GatewayCandidateProbable(const GatewayCandidateStatus &candidate, MqttProfile requiredUplink);
 
 // Consumes <gateway-id>/gateway/network announcements and gateway status: the
 // retained ones, and live ones from the gateway already known. False means the

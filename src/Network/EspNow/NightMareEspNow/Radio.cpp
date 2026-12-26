@@ -1,5 +1,5 @@
 #include "Radio.h"
-#if NM_NETWORK_ESPNOW || NM_GATEWAY_ESPNOW
+#if NM_NETWORK_ESPNOW || NM_GATEWAY_ESPNOW || NM_GATEWAY_ESPNOW_UPLINK
 #include "Frame.h"
 #include <Core/Logs.h>
 #include <esp_wifi.h>
@@ -232,4 +232,4 @@ namespace NightMare
     }
 }
 
-#endif // NM_NETWORK_ESPNOW || NM_GATEWAY_ESPNOW
+#endif // NM_NETWORK_ESPNOW || NM_GATEWAY_ESPNOW || NM_GATEWAY_ESPNOW_UPLINK

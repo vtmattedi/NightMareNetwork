@@ -115,6 +115,9 @@ struct NightMareGatewayConfig
     // Each side also needs its NM_GATEWAY_* flag compiled in.
     bool espnowBroker = NM_GATEWAY_ESPNOW;
     bool mqttClient = NM_GATEWAY_MQTT;
+    // Reach the network through a parent gateway over ESP-NOW, with the network
+    // key from creds.h (NM_ESPNOW_PSK).
+    bool espnowUplink = NM_GATEWAY_ESPNOW_UPLINK;
     bool mqttBroker = true; // not implemented yet do not implent.
     bool tcpServer = NM_GATEWAY_TCP; // needs ipReady: it opens its port once there is an address
     NightMareEspNowConfig espnowConfig;

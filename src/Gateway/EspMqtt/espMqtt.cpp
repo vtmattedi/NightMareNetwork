@@ -933,7 +933,9 @@ void mqtt_init(void)
         LOG_ERROR(TAG, "Failed to start publisher task");
         return;
     }
-    const esp_timer_create_args_t deadlineArgs = {.callback = recovery_deadline_cb, .name = "mqtt_recover"};
+    esp_timer_create_args_t deadlineArgs = {};
+    deadlineArgs.callback = recovery_deadline_cb;
+    deadlineArgs.name = "mqtt_recover";
     if (esp_timer_create(&deadlineArgs, &s_recoveryDeadline) != ESP_OK)
         s_recoveryDeadline = NULL; // supervised without the deadline rather than not at all
     if (xTaskCreate(supervisor_task, "MqttSupervisor", SUPERVISOR_STACK_SIZE, NULL, SUPERVISOR_PRIORITY, NULL) !=

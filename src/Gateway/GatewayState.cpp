@@ -102,6 +102,18 @@ std::string statusJson(bool online)
     return render(root);
 }
 
+std::string offlineWillJson()
+{
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "schema", 1);
+    cJSON_AddStringToObject(root, "address", id().c_str());
+    cJSON_AddStringToObject(root, "id", id().c_str());
+    cJSON_AddStringToObject(root, "kind", "gateway");
+    cJSON_AddBoolToObject(root, "online", false);
+    cJSON_AddStringToObject(root, "generation", generation().c_str());
+    return render(root);
+}
+
 std::string networkJson(bool online)
 {
     cJSON *root = cJSON_CreateObject();
@@ -123,7 +135,15 @@ std::string networkJson(bool online)
     wifi_ap_record_t ap = {};
     const bool associated = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
     cJSON *radio = cJSON_AddObjectToObject(root, "radio");
-    cJSON_AddNumberToObject(radio, "channel", associated ? ap.primary : 0);
+    // A gateway on Ethernet joins no access point, but its radio still sits on a
+    // channel that children have to match.
+    uint8_t channel = 0;
+    wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+    if (associated)
+        channel = ap.primary;
+    else if (esp_wifi_get_channel(&channel, &second) != ESP_OK)
+        channel = 0;
+    cJSON_AddNumberToObject(radio, "channel", channel);
     cJSON_AddStringToObject(radio, "ssid", associated ? reinterpret_cast<const char *>(ap.ssid) : "");
     char bssid[18] = {};
     if (associated)

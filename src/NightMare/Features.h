@@ -281,9 +281,19 @@
 #ifndef NM_GATEWAY_ESPNOW
 #define NM_GATEWAY_ESPNOW NM_ENABLE_GATEWAY
 #endif
+// The other uplink: this gateway joins a parent gateway over ESP-NOW, on the
+// parent's channel. Needs only the radio, no Wi-Fi network. One uplink per
+// build, and not together with NM_GATEWAY_ESPNOW yet.
+#ifndef NM_GATEWAY_ESPNOW_UPLINK
+#define NM_GATEWAY_ESPNOW_UPLINK 0
+#endif
+// Messages waiting for that uplink.
+#ifndef NM_GATEWAY_ESPNOW_UPLINK_QUEUE
+#define NM_GATEWAY_ESPNOW_UPLINK_QUEUE 64
+#endif
 // The uplink: an MQTT client bridging the local side to a broker.
 #ifndef NM_GATEWAY_MQTT
-#define NM_GATEWAY_MQTT NM_ENABLE_GATEWAY
+#define NM_GATEWAY_MQTT (NM_ENABLE_GATEWAY && !NM_GATEWAY_ESPNOW_UPLINK)
 #endif
 // A second local side: nodes on the IP network connect over encrypted TCP
 // (spec/links/tcp.md, docs/modules/tcp-link.md). Opens a listening port. The
@@ -437,7 +447,19 @@
 #if NM_NETWORK_ESPNOW && !NM_ENABLE_WIFI_RADIO
 #error "NM_NETWORK_ESPNOW requires NM_ENABLE_WIFI_RADIO: ESP-NOW runs on the Wi-Fi radio"
 #endif
-#if NM_ENABLE_GATEWAY && !NM_GATEWAY_ESPNOW && !NM_GATEWAY_MQTT
+#if NM_GATEWAY_ESPNOW_UPLINK && !NM_ENABLE_GATEWAY
+#error "NM_GATEWAY_ESPNOW_UPLINK requires NM_ENABLE_GATEWAY"
+#endif
+#if NM_GATEWAY_ESPNOW_UPLINK && NM_GATEWAY_MQTT
+#error "NM_GATEWAY_ESPNOW_UPLINK and NM_GATEWAY_MQTT are both uplinks: a gateway has one"
+#endif
+#if NM_GATEWAY_ESPNOW_UPLINK && NM_GATEWAY_ESPNOW
+#error "NM_GATEWAY_ESPNOW_UPLINK with NM_GATEWAY_ESPNOW needs loop avoidance between gateways, which is not built"
+#endif
+#if NM_GATEWAY_ESPNOW_UPLINK && !NM_ENABLE_WIFI_RADIO
+#error "NM_GATEWAY_ESPNOW_UPLINK requires NM_ENABLE_WIFI_RADIO: ESP-NOW runs on the Wi-Fi radio"
+#endif
+#if NM_ENABLE_GATEWAY && !NM_GATEWAY_ESPNOW && !NM_GATEWAY_MQTT && !NM_GATEWAY_ESPNOW_UPLINK
 #error "NM_ENABLE_GATEWAY needs NM_GATEWAY_ESPNOW or NM_GATEWAY_MQTT: a gateway with neither side does nothing"
 #endif
 #if (NM_GATEWAY_ESPNOW || NM_GATEWAY_MQTT) && !NM_ENABLE_GATEWAY
