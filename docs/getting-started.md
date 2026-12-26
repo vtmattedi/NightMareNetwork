@@ -169,7 +169,6 @@ A project may optionally provide:
 
 ```text
 include/NightMareConfig.h
-include/NightMareHardware.h
 ```
 
 ## Add the library
@@ -313,65 +312,16 @@ serves as the Remote broker; the Local broker stays a plain `mqtt://` one on
 your network. Its hostnames are one deployment's values, so replace them with
 yours.
 
-## Optional hardware profile
+## Optional board name
 
-To make INFO report the host hardware and publish physical configuration, create:
-
-```text
-include/NightMareHardware.h
-```
-
-Example:
+`/info` reports the chip and memory sizes by itself. To also say which board it
+is, add this to `include/NightMareConfig.h`:
 
 ```cpp
-#pragma once
-
-#include <NightMare/HardwareProfile.h>
-
-namespace NMHardware
-{
-inline Profile projectProfile()
-{
-    static const Terminal terminals[] = {
-        {"GPIO9"},
-        {"GND", CanonicalNet::Gnd},
-    };
-    static const Device devices[] = {
-        {"mcu", terminals, 2, "ESP32-C3", "mcu", "ESP32-C3"},
-    };
-    static const ConnectorContact contacts[] = {{"SIGNAL"}, {"GND", CanonicalNet::Gnd}};
-    static const Connector connectors[] = {
-        {"j_switch", contacts, 2, "Wall switch", ConnectorKind::ScrewTerminal},
-    };
-    static const Connection internal[] = {
-        {{"", EndpointKind::DeviceTerminal, "mcu", "GPIO9"},
-         {"", EndpointKind::ConnectorContact, "j_switch", "SIGNAL"}},
-        {{"", EndpointKind::DeviceTerminal, "mcu", "GND"},
-         {"", EndpointKind::ConnectorContact, "j_switch", "GND"}},
-    };
-    static const HardwareDefinition definitions[] = {
-        {"controller-v1", AssemblyKind::CustomBoard, "Controller",
-         "esp32-c3-supermini:v1", nullptr,
-         {nullptr, 0, devices, 1, connectors, 1, internal, 2}},
-    };
-    static const Assembly roots[] = {{"controller", "controller-v1"}};
-    return {"controller", definitions, 1, roots, 1, nullptr, 0};
-}
-}
+#define NM_BOARD_NAME "M5Stack NanoC6"
 ```
 
-If this file is absent, NightMare reports:
-
-```text
-host assembly: main
-roots: [{ id: main, kind: generic }]
-```
-
-`hostAssembly` is the absolute ID path of the assembly running the firmware.
-Assemblies may reference reusable definitions. Devices expose terminals;
-connectors expose contacts. A physical connection that crosses an assembly
-boundary must connect two connector contacts. Electrical nets are inferred
-from the connection graph. See [Hardware configuration v2](hwconfig-v2-model.md).
+Without it no board name is published, and apps show that there is no info.
 
 ## Declare Resources
 

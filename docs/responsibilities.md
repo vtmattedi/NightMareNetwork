@@ -117,7 +117,6 @@ NightMare owns the standard device-level information surfaces:
 ```text
 <device>/status
 <device>/info
-<device>/hardware/msgpack
 <device>/telemetry/system
 <device>/telemetry/network
 <device>/telemetry/heartbeat

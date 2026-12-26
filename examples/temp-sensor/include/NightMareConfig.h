@@ -2,6 +2,13 @@
 
 #define NM_FIRMWARE_VERSION "temp-sensor-example"
 
+// Shown by apps as "what hardware is this". Matches include/board.h.
+#if defined(BOARD_C3_V1)
+#define NM_BOARD_NAME "ESP32-C3 SuperMini rev1"
+#elif defined(BOARD_ESP32_V1)
+#define NM_BOARD_NAME "ESP32 DevKit v1 rev1"
+#endif
+
 #define NM_ENABLE_SETTINGS 1
 #define NM_ENABLE_RESOURCES 1
 #define NM_ENABLE_NETWORK 1

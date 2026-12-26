@@ -800,34 +800,6 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
         return NightMare::Ota::executeCommand(parsedMsg, context);
 #endif
 #if NM_ENABLE_TELEMETRY
-    // HW returns the readable configuration; HW PUBLISH republishes it.
-    if (parsedMsg.command == "HW")
-    {
-        bool publish = false;
-        if (parsedMsg.subcommand == "PUBLISH")
-            publish = true;
-
-        if (parsedMsg.argc > 1 || (!publish && parsedMsg.subcommand.length() != 0 &&
-                                   parsedMsg.subcommand != "JSON"))
-        {
-            result.result = false;
-            result.response = "Usage: HW [PUBLISH]";
-            return result;
-        }
-
-        if (publish)
-            result.result = Telemetry.publishHardware();
-        else
-        {
-            const TelemetryResult hardware = Telemetry.getHardware();
-            result.result = hardware.valid;
-            result.response = hardware.valid ? hardware.data : "Could not serialize hardware configuration.";
-            return result;
-        }
-        result.response = result.result ? "Republished." : "Hardware publish failed.";
-        return result;
-    }
-
     // INFO [section]            query: the aggregate, or one section of it
     // INFO PUBLISH [document]   publish INFO (default), SYSTEM, NETWORK or HEARTBEAT
     if (parsedMsg.command == "INFO")

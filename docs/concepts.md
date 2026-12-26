@@ -398,19 +398,6 @@ boot
 
 The sections can be queried individually through the INFO interface without creating a separate MQTT topic for each section.
 
-## Hardware configuration
-
-The retained `<device>/hardware/msgpack` document describes reconstructable
-physical composition and wiring. Assemblies contain assemblies, devices, and
-connectors. Devices expose terminals; connectors expose contacts. Connections
-are physical endpoint-to-endpoint conductors, and electrical nets are inferred
-from their connected components instead of being stored manually.
-
-Reusable hardware definitions are separate from deployed assembly instances.
-Separate assemblies can connect only through connector contacts. See
-[Hardware configuration v2](hwconfig-v2-model.md) for the normative model and
-wire shape.
-
 ## Telemetry
 
 Telemetry is runtime framework/device bookkeeping.

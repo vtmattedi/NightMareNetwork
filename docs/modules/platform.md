@@ -1,6 +1,6 @@
 ---
 title: ESP32 platform lifecycle
-description: Feature flags, hardware profile, WiFi, time, OTA, and NightMareESP lifecycle helpers.
+description: Feature flags, board name, WiFi, time, OTA, and NightMareESP lifecycle helpers.
 section: modules
 order: 70
 ---
@@ -222,49 +222,14 @@ ESP-NOW.
 
 These are current implementation dependencies, not necessarily permanent architectural requirements.
 
-## HardwareProfile
-
-Projects can optionally provide:
-
-```text
-NightMareHardware.h
-```
-
-That file should expose the project's hardware profile through:
+## Board name
 
 ```cpp
-NMHardware::Profile projectProfile();
+#define NM_BOARD_NAME "M5Stack NanoC6"   // include/NightMareConfig.h
 ```
 
-The model is built from `Assembly`, `HardwareDefinition`, `Device`, `Terminal`,
-`Connector`, `ConnectorContact`, `EndpointRef`, and `Connection`. Arrays are
-static pointer/count pairs suitable for firmware declarations. `Profile`
-contains the reusable definitions, one or more deployed root assemblies, the
-absolute host-assembly path, and deployment-level connections.
-
-Endpoint paths inside definitions or assemblies are relative to that assembly;
-top-level endpoint paths are absolute from a deployment root. Slash is reserved
-as the path separator and cannot appear in an ID.
-
-If no `NightMareHardware.h` exists, NightMare returns:
-
-```text
-host assembly: main
-roots:          [{ id: main, kind: Generic }]
-definitions:    none
-connections: none
-```
-
-The host assembly model feeds INFO/HARDWARE. The complete source configuration
-is retained canonically at `<device>/hardware/msgpack`; optional wire JSON is at
-`<device>/hardware/json`, and readable JSON remains available through `HW`.
-
-`validateHwConfig()` checks references, IDs, definition cycles, connector-only
-assembly crossings, self-connections, duplicates, capacity, and canonical-net
-contradictions.
-`buildTopologyGraph()` creates endpoint nodes and physical edges;
-`inferNets()` computes connected components. See
-[Hardware configuration v2](../hwconfig-v2-model.md) for the normative schema.
+Published as `hardware.board` in `/info`, next to the chip and memory facts the
+ESP runtime reports. Empty by default, which omits the key.
 
 ## `startNightMareESP()`
 

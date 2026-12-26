@@ -152,12 +152,12 @@ SystemState.clear(SystemFlag::TimeSynced);
 Pending framework work is kept in a separate typed bank:
 
 ```cpp
-SystemState.request(SystemRequest::PublishHardware);
+SystemState.request(SystemRequest::PublishInfo);
 
-if (SystemState.take(SystemRequest::PublishHardware))
+if (SystemState.take(SystemRequest::PublishInfo))
 {
-    if (!publishHardwareJson())
-        SystemState.request(SystemRequest::PublishHardware);
+    if (!Telemetry.publishInfo(InfoType::INFO))
+        SystemState.request(SystemRequest::PublishInfo);
 }
 ```
 

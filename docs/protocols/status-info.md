@@ -16,12 +16,6 @@ NightMare separates device-level information according to lifecycle:
 /info
     boot-scoped / effectively static description
 
-/hardware/msgpack
-    canonical reconstructable hardware configuration
-
-/hardware/json
-    optional readable hardware configuration
-
 /telemetry/system
     changing runtime system health
 
@@ -263,8 +257,7 @@ A representative structure is:
     "available": true,
     "slotSize": 1900544,
     "running": "ota_0",
-    "chip": "esp32",
-    "board": "ESP32 DevKitC"
+    "chip": "esp32"
   }
 }
 ```
@@ -304,45 +297,15 @@ heap_bytes
 psram_bytes
 ```
 
-`board` is the effective model of `host_assembly` in the active NightMare hardware profile.
+`board` is the build's `NM_BOARD_NAME`, a name for people. The key is absent
+when the build names no board; readers show that as "no info", and must not
+require it.
 
 The remaining hardware fields come from the ESP runtime.
 
-## Hardware configuration
-
-Hardware configuration is not embedded in `/info`. It is retained canonically
-as positional MessagePack at `<device>/hardware/msgpack`. The readable
-`<device>/hardware/json` sibling is optional; the bare root is a namespace.
-
-The top-level shape is:
-
-```json
-{
-  "version": 2,
-  "host_assembly": "controller/esp32",
-  "definitions": [],
-  "roots": [],
-  "connections": []
-}
-```
-
-Assemblies model physical composition. Boards are assembly kinds rather than a
-universal container. Devices expose terminals and connectors expose contacts.
-Connections contain `a` and `b` endpoint references plus optional wire
-metadata. Endpoint references use `assembly`, `kind`, `owner`, and `endpoint`.
-
-The graph is authoritative: normal electrical nets are inferred from connected
-components and are not stored. Endpoint canonical identities may be `GND`,
-`VCC`, `+3V3`, `+5V`, `AC_PHASE`, `AC_NEUTRAL`, or `PE`. Conflicting identities
-make the document invalid.
-
-These identities are exact. `VCC` is a specifically named `VCC` rail, not an
-unknown-voltage positive-supply wildcard; omit `canonical_net` when the rail is
-not known.
-
-The exact field contract, containment rules, relative/absolute path behavior,
-and definition semantics are normative in
-[Hardware configuration v2](../hwconfig-v2-model.md).
+Older firmware also retained a wiring description at `<device>/hardware/msgpack`
+(and `/hardware/json`). It is no longer published; readers may ignore it. An
+address change still clears those topics.
 
 ## Build section
 
@@ -440,7 +403,6 @@ available   true when the build has NM_ENABLE_OTA_STREAM and the partition table
 slotSize    bytes of the inactive application slot, the largest image that fits
 running     label of the running slot, for example ota_0
 chip        chip model as used in OTA manifests, for example esp32s3
-board       the hardware profile's host model; unknown when it has none
 ```
 
 The session and boot state are not part of `/info`: they are in `<device>/ota/state`.
@@ -606,7 +568,6 @@ retained information documents:
 
 ```text
 <device>/info
-<device>/hardware/msgpack
 ```
 
 `tickNightMareESP()` publishes at most one ready document per call. A failed
@@ -666,14 +627,6 @@ INFO HARDWARE
 ```
 
 returns an object containing only hardware fields.
-
-Hardware connections use the separate command:
-
-```text
-HW [PUBLISH]
-```
-
-`HW` returns JSON directly. `HW PUBLISH` republishes the retained MQTT document.
 
 ## Publishable documents
 

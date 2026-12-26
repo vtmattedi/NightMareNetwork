@@ -355,9 +355,6 @@ JOB
 INFO
     requires NM_ENABLE_TELEMETRY
 
-HW
-    requires NM_ENABLE_TELEMETRY
-
 MQTT
     requires NM_ENABLE_MQTT
 
@@ -579,17 +576,6 @@ NETWORK
 are MQTT documents. The other section names are query-only.
 
 See [Status, info, and telemetry](status-info.md).
-
-## HW
-
-```text
-HW [PUBLISH]
-```
-
-`HW` (and the accepted explicit alias `HW JSON`) returns the readable hardware
-configuration. `HW PUBLISH` republishes `<device>/hardware/msgpack` (plus the
-optional `/hardware/json` sibling when enabled) and returns
-`Republished to MQTT.`.
 
 ## TIME
 
@@ -915,7 +901,8 @@ serial only: that Wi-Fi carries the uplink.
 compiled in, its sessions follow, every entry has a `transport` (`espnow` or
 `tcp`), and a TCP one has its `ip` (`rssi` and `rtt_ms` are null).
 
-`TRACE` switches the per-hop log of `<device>/hardware` documents at runtime.
+`TRACE` switches the per-hop log of `<device>/hardware` documents at runtime
+(only firmware from before the hardware document was removed publishes them).
 `MQTT TEST` publishes `count` QoS 1 messages of `bytes` (defaults 1024 x 10,
 at most 32768 x 200) to `<gateway-id>/diag` one at a time and logs each PUBACK
 latency on the `mqtttest` log module; the answer only confirms the start.

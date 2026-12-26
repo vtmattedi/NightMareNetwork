@@ -21,9 +21,6 @@ The data is split by lifecycle:
 INFO
     identity, hardware, build, boot
 
-HARDWARE CONFIGURATION
-    assemblies, definitions, devices, connectors and physical connections
-
 SYSTEM
     changing runtime system health
 
@@ -393,14 +390,12 @@ Every MQTT connection requests cooperative publication of:
 
 ```cpp
 Telemetry.publishInfo(InfoType::INFO);
-Telemetry.publishHardware();
 ```
 
 when telemetry is enabled.
 
-`tickNightMareESP()` processes one request per call, so the two
-allocation-heavy static documents are not built during the MQTT/TLS connection
-callback. Meaningful connectivity-service, preferred-transport, and
+`tickNightMareESP()` processes one request per call, so documents are not
+built during the MQTT/TLS connection callback. Meaningful connectivity-service, preferred-transport, and
 active-transport changes request a coalesced NETWORK refresh. SYSTEM and
 NETWORK also continue on their periodic schedules. HEARTBEAT continues on its
 runtime-configured schedule when enabled.
@@ -452,49 +447,3 @@ Resources already define:
 - subscriptions.
 
 Duplicating those fields into telemetry would create a second source of application truth.
-
-## Hardware configuration
-
-Hardware configuration uses:
-
-```cpp
-NMHardware::getProfile();
-```
-
-If no project `NightMareHardware.h` exists, the profile defaults to:
-
-```text
-host_assembly: main
-roots: [{ id: main, kind: generic }]
-definitions: none
-connections: none
-```
-
-The canonical retained topic is:
-
-```text
-<device>/hardware/msgpack
-```
-
-The readable JSON form is available on demand through:
-
-```cpp
-Telemetry.getHardware();
-```
-
-Publication uses:
-
-```cpp
-Telemetry.publishHardware();
-```
-
-It publishes MessagePack canonically and, only when `NM_ENABLE_JSON_WIRE=1`,
-also publishes `<device>/hardware/json`. Failure of that optional sibling does
-not make canonical publication fail. The bare hardware root carries no payload.
-
-Version 2 stores assemblies, devices, connectors, contacts, terminals, reusable
-definitions, and physical connections. It does not store normal nets. The
-firmware validates the expanded configuration and infers connected components
-with `buildTopologyGraph()` and `inferNets()`. Invalid or over-capacity
-configuration fails publication rather than producing a partial retained
-document. See [Hardware configuration v2](../hwconfig-v2-model.md).

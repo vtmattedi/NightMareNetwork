@@ -86,7 +86,6 @@ Examples include:
 ```text
 <device>/status
 <device>/info
-<device>/hardware/msgpack
 <device>/telemetry/system
 <device>/telemetry/network
 <device>/manifest/msgpack
@@ -244,32 +243,18 @@ retried with rate limiting before normal Resource housekeeping.
 ## `/info` groups static data by lifecycle
 
 **Decision:** `/info` aggregates identity, hardware facts, build information,
-and boot-scoped information. Physical configuration is published separately as
-canonical retained MessagePack at `/hardware/msgpack`.
+and boot-scoped information.
 
-**Reason:** physical configuration has its own validation and consumer
-lifecycle, while ordinary device information remains compact device metadata.
+**Reason:** it is all fixed for a boot, so one retained document covers it.
 
-**Consequence:** INFO does not contain connections. Hardware has a separately
-versioned positional encoding; readable JSON remains available for diagnostics.
+## No description of the wiring
 
-## Assemblies and connectors define physical topology
+**Decision:** NMNW says what board and chip a node is, not how it is wired.
+The former hardware configuration document (`<device>/hardware/msgpack`, the
+`NightMareHardware.h` profile and the `HW` command) was removed.
 
-**Decision:** hardware configuration version 2 uses assemblies as the generic
-physical composition primitive. Boards are assembly kinds. Devices expose
-terminals, assemblies expose connector contacts, and connections store physical
-conductors. Nets are inferred from connected components.
-
-**Reason:** a flat board/device/net model could not reconstruct enclosure,
-probe, panel, module, and direct-wire boundaries without hidden assumptions or
-manually maintained derived nets.
-
-**Consequence:** a device cannot connect directly across an assembly boundary;
-both crossing endpoints must be connector contacts. Direct solder exits are
-explicit `direct_pin` or `direct_wire` connectors. Reusable definitions and
-deployed instances remain separate, and the firmware validates the complete
-expanded topology before publishing it. The normative contract is
-[Hardware configuration v2](../hwconfig-v2-model.md).
+**Reason:** it cost flash and a large hand-written file per project, and nothing
+depended on it.
 
 ## Provider and consumer Resource manifests are separate
 
