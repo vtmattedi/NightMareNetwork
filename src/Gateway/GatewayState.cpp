@@ -47,7 +47,7 @@ void addIdentity(cJSON *root, bool online)
     cJSON_AddStringToObject(root, "timezone", timezoneName.c_str());
     cJSON_AddStringToObject(root, "device", gatewayId.c_str());
     cJSON_AddStringToObject(root, "id", gatewayId.c_str());
-    cJSON_AddStringToObject(root, "kind", "gateway");
+    cJSON_AddStringToObject(root, "kind", NM_NODE_KIND);
     cJSON_AddBoolToObject(root, "online", online);
     if (online && NightMare::softwareId()[0] != '\0')
     {
@@ -108,7 +108,7 @@ std::string offlineWillJson()
     cJSON_AddNumberToObject(root, "schema", 1);
     cJSON_AddStringToObject(root, "address", id().c_str());
     cJSON_AddStringToObject(root, "id", id().c_str());
-    cJSON_AddStringToObject(root, "kind", "gateway");
+    cJSON_AddStringToObject(root, "kind", NM_NODE_KIND);
     cJSON_AddBoolToObject(root, "online", false);
     cJSON_AddStringToObject(root, "generation", generation().c_str());
     return render(root);

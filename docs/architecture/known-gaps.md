@@ -25,19 +25,12 @@ Technical debt
     code works, but its implementation boundary should become cleaner
 ```
 
-## Namespace is not in the current MQTT address
+## Clearing a hosted node needs the uplink
 
-**Category:** Deferred design.
+**Category:** Known limitation.
 
-Current topics begin with:
-
-```text
-<device>/...
-```
-
-A namespace layer is part of the broader architecture, but it has not been added to the current Resource/device topic format.
-
-Cluster and namespace should not be treated as synonyms: a cluster is the Local MQTT topology boundary; namespace is logical isolation/addressing.
+`HostedNodes::remove()` publishes empty retained messages. The gateway keeps no copy of an empty
+message, so if its uplink is down at that moment the broker keeps the old ones.
 
 ## Config persistence is single-value and synchronous
 

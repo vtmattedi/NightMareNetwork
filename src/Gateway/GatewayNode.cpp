@@ -3,6 +3,8 @@
 #include <Gateway/GatewayNode.h>
 
 #include <Core/DeviceIdentity.h>
+#include <Gateway/GatewayIngress.h>
+#include <Gateway/HostedNodes.h>
 #include <Network/NmConnectionInternal.h>
 #include <Plataform/ESP32/NightMareESP.h>
 #include <atomic>
@@ -50,6 +52,15 @@ void begin()
     // ConnectionBegin(), inside, finds the GATEWAY connection up and announces
     // the device: status, manifests, states, info, telemetry.
     startNightMareESP();
+#if NM_ENABLE_HOSTED_NODES
+    NightMare::HostedNodes::Output output;
+    output.publish = [](const std::string &topic, const std::string &payload, bool retained) {
+        publish(topic.c_str(), reinterpret_cast<const uint8_t *>(payload.data()), payload.size(), retained);
+    };
+    output.forget = GatewayIngress_forget;
+    output.host = gDeviceIdentity.getDeviceName();
+    NightMare::HostedNodes::begin(output);
+#endif
 }
 
 bool started()
@@ -78,6 +89,14 @@ bool handleMessage(const NightMare::Message &message)
 {
     if (!started())
         return false;
+#if NM_ENABLE_HOSTED_NODES
+    // A request to a hosted node ends here, and so does the broker's echo of
+    // what we published for one.
+    if (NightMare::HostedNodes::handleMessage(message.topic, text(message), message.persistent) ||
+        (message.direction == NightMare::Direction::REMOTE_TO_LOCAL &&
+         NightMare::HostedNodes::speaksFor(message.topic)))
+        return true;
+#endif
     bool consumed = false;
     NightMare::OnGatewayIngress(message.topic, text(message), message.persistent, consumed);
     // A request to the gateway itself ends here. The broadcast console and

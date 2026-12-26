@@ -560,6 +560,11 @@ void GatewayIngress_retained(const std::string &filter, std::vector<NightMare::M
     s_vault.getMessagesForTopic(filter, out);
 }
 
+void GatewayIngress_forget(const std::string &topic)
+{
+    s_vault.retainMessage(topic, {}, 0, NightMare::Direction::LOCAL_TO_REMOTE, 0);
+}
+
 #if NM_GATEWAY_ESPNOW
 void espBroker_onMessage(NightMare::Device *device, NightMare::Message message)
 {

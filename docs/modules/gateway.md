@@ -367,3 +367,35 @@ address. It searches every channel for the parent and follows it if it moves.
 
 It is one uplink per build, and cannot be combined with `NM_GATEWAY_ESPNOW` yet: that needs loop
 avoidance between gateways.
+
+## Hosted nodes
+
+With `NM_ENABLE_HOSTED_NODES 1` a gateway publishes nodes for devices that cannot speak for
+themselves, such as Zigbee bulbs (spec HOST, BRIDGE). A program whose purpose is that also sets
+`NM_NODE_KIND "bridge"`, which goes in its status as `kind`.
+
+```cpp
+#include <Gateway/HostedNodes.h>
+namespace Hosted = NightMare::HostedNodes;
+
+Hosted::Description bulb;
+bulb.address = "zb-00158d0001a2b3c4";
+bulb.transport = "ZIGBEE";
+bulb.types = {"light"};
+bulb.resources = {{"light:power", Hosted::Kind::VALUE, NetValueType::BOOLEAN, true, {}}};
+Hosted::add(bulb);
+Hosted::onSet([](const std::string &address, const std::string &resource, const std::string &text) {
+    // send it to the device
+});
+Hosted::setValue(bulb.address, "light:power", "true"); // when the device reports it
+```
+
+- Call everything from the gateway tick, like Resources.
+- A node is silent until `heard()`, `setValue()`, `emit()` or `lost()`. After a restart the bridge
+  neither takes back a device that moved elsewhere nor shows a sleepy sensor as offline too early.
+- `onSet` gets only valid requests, for writable values of a node that is online. The library
+  publishes nothing for them: the new state is whatever the device then reports.
+- When another host publishes a node's status, this one stops (HOST-8) until the device is heard again.
+- `remove()` clears the retained topics. Do it while the uplink is connected: the clearing messages
+  are not kept for later.
+

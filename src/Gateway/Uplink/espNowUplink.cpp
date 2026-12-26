@@ -79,6 +79,9 @@ bool subscribeAll()
     const std::string own = GatewayState::id() + "/#";
     const char *const filters[] = {
         "+/resource/+/set", "+/resource/+/invoke", own.c_str(), "all/console/in", "Control/time",
+#if NM_ENABLE_HOSTED_NODES
+        "+/status", // another host may take over one of our nodes
+#endif
     };
     for (const char *filter : filters)
         if (!Client::subscribe(filter))

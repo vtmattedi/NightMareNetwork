@@ -70,6 +70,16 @@
 // Published in status and info so others can find every node running it. 1-32 characters
 // of [a-z0-9-] starting with a letter; keep it stable, consumers match on it. Empty
 // publishes nothing.
+// What a gateway calls itself in its status: "gateway", or "bridge" when its
+// purpose is to connect another network, such as Zigbee (spec KIND-1).
+#ifndef NM_NODE_KIND
+#define NM_NODE_KIND "gateway"
+#endif
+// Nodes published for devices that cannot speak for themselves; see
+// Gateway/HostedNodes.h. Needs NM_ENABLE_GATEWAY.
+#ifndef NM_ENABLE_HOSTED_NODES
+#define NM_ENABLE_HOSTED_NODES 0
+#endif
 #ifndef NM_SOFTWARE_ID
 #define NM_SOFTWARE_ID ""
 #endif
@@ -449,6 +459,9 @@
 #endif
 #if NM_NETWORK_ESPNOW && !NM_ENABLE_WIFI_RADIO
 #error "NM_NETWORK_ESPNOW requires NM_ENABLE_WIFI_RADIO: ESP-NOW runs on the Wi-Fi radio"
+#endif
+#if NM_ENABLE_HOSTED_NODES && !NM_ENABLE_GATEWAY
+#error "NM_ENABLE_HOSTED_NODES requires NM_ENABLE_GATEWAY"
 #endif
 #if NM_GATEWAY_ESPNOW_UPLINK && !NM_ENABLE_GATEWAY
 #error "NM_GATEWAY_ESPNOW_UPLINK requires NM_ENABLE_GATEWAY"

@@ -49,5 +49,7 @@ struct GatewayIngress
 void GatewayIngress_publish(const void *sender, NightMare::Message message);
 // Appends the retained messages a new subscription to `filter` should get.
 void GatewayIngress_retained(const std::string &filter, std::vector<NightMare::Message> &out);
+// Drops the kept copy of a topic without publishing anything.
+void GatewayIngress_forget(const std::string &topic);
 
 #endif // NM_ENABLE_GATEWAY
