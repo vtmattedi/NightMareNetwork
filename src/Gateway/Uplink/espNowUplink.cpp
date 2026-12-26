@@ -2,6 +2,7 @@
 #if NM_GATEWAY_ESPNOW_UPLINK
 
 #include <Core/Logs.h>
+#include <Core/Time.h>
 #include <Gateway/GatewayState.h>
 #include <Network/EspNow/EspNowClient.h>
 #include <atomic>
@@ -20,6 +21,7 @@ constexpr const char *TAG = "uplink";
 constexpr uint32_t TaskStack = 6144;
 constexpr UBaseType_t TaskPriority = 4; // below the gateway task, which feeds it
 constexpr uint32_t SetupRetryMs = 2000;
+constexpr uint32_t TimeRequestMs = 60000;
 constexpr int SendTries = 3;
 
 QueueHandle_t s_queue = nullptr;
@@ -28,6 +30,7 @@ std::atomic<bool> s_sessionUp{false}; // the parent accepted us
 std::atomic<bool> s_ready{false};     // and has our state and our filters
 std::atomic<uint32_t> s_unsent{0};    // queued or being sent
 uint32_t s_nextSetupMs = 0;
+uint32_t s_nextTimeRequestMs = 0;
 
 uint32_t nowMs()
 {
@@ -112,6 +115,17 @@ void drainQueue()
     }
 }
 
+// This gateway has no other source of time, and its boot announcement goes out
+// before the uplink exists. Asked again until something answers.
+void askForTime()
+{
+    if (!s_ready || NightMare::Time::valid() || static_cast<int32_t>(nowMs() - s_nextTimeRequestMs) < 0)
+        return;
+    static const char what[] = "time";
+    s_nextTimeRequestMs = nowMs() + TimeRequestMs;
+    Client::publish("Control/request", reinterpret_cast<const uint8_t *>(what), sizeof(what) - 1, false);
+}
+
 void uplinkTask(void *)
 {
     while (true)
@@ -139,6 +153,7 @@ void start()
                              will.size(), true))
         LOG_ERROR(TAG, "The Last Will does not fit one frame: this gateway will not be shown offline");
     s_nextSetupMs = nowMs();
+    s_nextTimeRequestMs = nowMs();
     if (!Client::begin())
         LOG_ERROR(TAG, "The ESP-NOW client did not start");
 }
@@ -199,6 +214,7 @@ void espNowUplink_process()
     if (s_sessionUp && !s_ready)
         openSession();
     drainQueue();
+    askForTime();
 }
 
 const GatewayUplink &espNow_uplink()

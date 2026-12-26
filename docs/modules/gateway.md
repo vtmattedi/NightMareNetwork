@@ -360,6 +360,7 @@ address. It searches every channel for the parent and follows it if it moves.
 - It joins like any device, with `NM_ESPNOW_PSK`, and takes one of the parent's 16 sessions.
 - On every new session it sends its Last Will and its retained state, then subscribes to
   `+/resource/+/set`, `+/resource/+/invoke`, `<id>/#`, `all/console/in` and `Control/time`.
+- While it has no valid clock it publishes `time` on `Control/request` once a minute.
 - Topics are limited to 63 bytes.
 - The parent names the session by its Last Will, so the status of a node behind it does not rename it.
 - The parent publishes only this gateway's Last Will. Readers mark the nodes behind it offline (ID-9).

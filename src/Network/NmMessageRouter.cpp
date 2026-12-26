@@ -189,7 +189,16 @@ bool routeFramework(const std::string &fullTopic, const std::string &payload, bo
 
 #if NM_ENABLE_TIME_SYNC
     if (fullTopic == "Control/time")
+    {
+        // The broker replays a retained time to every new subscriber, however
+        // old it is (spec TIME-4).
+        if (retained)
+        {
+            LOG_WARNING("NET", "Ignored retained time: it may be old");
+            return true;
+        }
         return syncTime(payload);
+    }
 #endif
 
 #if NM_ENABLE_OTA_STREAM

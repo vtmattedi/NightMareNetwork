@@ -1200,7 +1200,7 @@ void onTimeSync(void (*callback)(void));
 void processTimeSyncEvents();
 ```
 
-`startSntpTimeSync()` starts asynchronous ESP32 SNTP. `processTimeSyncEvents()` is normally called by `tickNightMareESP()`.
+`startSntpTimeSync()` starts asynchronous ESP32 SNTP. In a build without `NM_ENABLE_WIFI` it returns false, and the clock is set only by `Control/time`. `processTimeSyncEvents()` is normally called by `tickNightMareESP()`.
 
 The active source currently also contains a deprecated `autoSyncTime()` compatibility alias; new code should use `startSntpTimeSync()`.
 
@@ -1729,7 +1729,6 @@ SCHEDULER -> CONSOLE
 
 CONSOLE -> SETTINGS
 
-TIME_SYNC -> WIFI
 TIME_SYNC -> SETTINGS
 
 WIFI -> SETTINGS

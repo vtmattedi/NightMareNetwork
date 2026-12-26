@@ -189,6 +189,11 @@ std::string offlineWillJson() { return "offline"; }
 
 static std::vector<std::string> s_delivered; // reached the child from its parent
 static bool s_refuseSetup = false;
+static bool s_clockValid = true;
+namespace NightMare::Time
+{
+bool valid() { return s_clockValid; }
+}
 
 void GatewayUplink_deliver(Message message)
 {
@@ -568,6 +573,22 @@ static void testGatewayUplink()
     run(3000);
     CHECK(uplink.connected());
     CHECK(contains(s_published, "ESP-NM-GATEWAY/status=on"));
+
+    // Without a clock it asks its parent, again every minute until it has one.
+    const std::string request = "Control/request=time";
+    CHECK(!contains(s_published, request));
+    s_clockValid = false;
+    run(1000);
+    CHECK(contains(s_published, request));
+    s_published.clear();
+    run(30000);
+    CHECK(!contains(s_published, request));
+    run(31000);
+    CHECK(contains(s_published, request));
+    s_clockValid = true;
+    s_published.clear();
+    run(61000);
+    CHECK(!contains(s_published, request));
 
     // Up: a node behind it, by its own name.
     CHECK(uplink.publish(text("zb-00158d0001a2b3c4/resource/sensor:temperature/state", "21.5", true)));

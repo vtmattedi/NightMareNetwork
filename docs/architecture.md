@@ -462,8 +462,9 @@ ConnectionBegin()
 
 The WiFi first-connect path reports IP state. MQTT reacts only when it is
 already enabled. Automatic time synchronization starts the asynchronous ESP32
-SNTP client; MQTT-assisted `Control/time` synchronization remains available as
-an auxiliary path.
+SNTP client; `Control/time` synchronization remains available as an auxiliary
+path, and is the only one in a build without WiFi. A retained `Control/time` is
+ignored, because the broker may replay an old one.
 
 ## Runtime lifecycle
 

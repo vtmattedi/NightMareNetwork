@@ -370,6 +370,18 @@ bool applyDisable()
     using namespace NightMare;
     if (!serviceEnabled)
         return true;
+    // The gateway drops the last will on a goodbye, so a session that speaks for
+    // the device says it is going offline first, as MQTT does (spec PRES-3).
+    // Another connection that takes over publishes the status again.
+    if (GetActiveConnection() == ConnectionType::ESP_NOW &&
+        GetConnectionState() == ConnectionState::CONNECTED)
+    {
+        const std::string offline = ConnectionDeviceStatusJson(false, ConnectionType::ESP_NOW);
+        if (!EspNowClient::publish(gDeviceIdentity.topic("status").c_str(),
+                                   reinterpret_cast<const uint8_t *>(offline.c_str()),
+                                   offline.length(), true))
+            LOG_WARNING("ESPNOW", "Could not publish the offline status");
+    }
     serviceEnabled = false;
     serviceSuspended = false;
     serviceState = ConnectivityState::STOPPED;

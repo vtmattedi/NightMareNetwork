@@ -405,9 +405,6 @@
 #if NM_ENABLE_CONSOLE && !NM_ENABLE_SETTINGS
 #error "NM_ENABLE_CONSOLE requires NM_ENABLE_SETTINGS in the current implementation"
 #endif
-#if NM_ENABLE_TIME_SYNC && !NM_ENABLE_WIFI
-#error "NM_ENABLE_TIME_SYNC requires NM_ENABLE_WIFI"
-#endif
 #if NM_ENABLE_TIME_SYNC && !NM_ENABLE_SETTINGS
 #error "NM_ENABLE_TIME_SYNC requires NM_ENABLE_SETTINGS"
 #endif

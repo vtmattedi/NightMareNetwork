@@ -6,9 +6,11 @@
 #include <Core/Logs.h>
 #include <Core/SystemState.h>
 #include <Core/Time.h>
-#include <Network/WiFiIP/NmWifiEsp.h>
 #include <atomic>
+#if NM_ENABLE_WIFI
+#include <Network/WiFiIP/NmWifiEsp.h>
 #include <esp_sntp.h>
+#endif
 #include <cstdlib>
 #include <ctime>
 
@@ -17,12 +19,14 @@ namespace
 std::atomic<bool> syncPending{false};
 void (*timeSyncCallback)(void) = nullptr;
 
+#if NM_ENABLE_WIFI
 void sntpTimeAvailable(timeval *)
 {
     // This runs on lwIP's task. Keep state transitions and user callbacks in
     // the normal cooperative context.
     syncPending.store(true, std::memory_order_release);
 }
+#endif
 
 bool recordSynchronizedClock()
 {
@@ -38,6 +42,7 @@ bool recordSynchronizedClock()
 
 bool startSntpTimeSync()
 {
+#if NM_ENABLE_WIFI
     if (WiFi_state() != NightMare::WiFiState::CONNECTED)
         return false;
 
@@ -63,6 +68,10 @@ bool startSntpTimeSync()
     esp_sntp_init();
     LOG("Time", "SNTP synchronization started (%s)", timezone);
     return true;
+#else
+    // No IP link of its own: the time comes from Control/time.
+    return false;
+#endif
 }
 
 bool autoSyncTime()
