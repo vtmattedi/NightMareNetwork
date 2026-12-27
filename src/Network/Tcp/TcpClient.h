@@ -34,6 +34,8 @@ public:
     ~Client() { close(false); }
 
     void onMessage(MessageCallback callback) { onMessage_ = std::move(callback); }
+    // The gateway refused a subscribe(). Runs inside poll().
+    void onRefused(std::function<void(const std::string &filter)> callback) { onRefused_ = std::move(callback); }
     // Connects and authenticates. On failure error() says why.
     bool open(const Settings &settings);
     // Waits up to `waitMs` for traffic and handles it, heartbeats included.
@@ -64,7 +66,9 @@ private:
     bool waitFrame(bool sealed, uint32_t timeoutMs);
     bool sendAll(const uint8_t *data, size_t length);
     bool sendPlain(const Header &header, const uint8_t *data);
-    bool sendSealed(FrameType type, const uint8_t *data, size_t length, uint16_t *messageId = nullptr);
+    // `subscribed`: the filter to remember under the same lock, so its answer cannot come first.
+    bool sendSealed(FrameType type, const uint8_t *data, size_t length, uint16_t *messageId = nullptr,
+                    const char *subscribed = nullptr);
     bool sendMessage(FrameType type, const char *topic, const uint8_t *payload, size_t length, bool retained);
     bool handleFrame();
     bool handleSessionFrame(const Header &header, const uint8_t *data);
@@ -72,6 +76,10 @@ private:
 
     Settings settings_;
     MessageCallback onMessage_;
+    std::function<void(const std::string &)> onRefused_;
+    // SUBSCRIBEs not answered yet, by message id. Under sendLock_.
+    std::vector<std::pair<uint16_t, std::string>> asked_;
+    std::string answered(uint16_t messageId);
     int socket_ = -1;
     std::atomic<bool> connected_{false};
     std::string error_;

@@ -26,12 +26,14 @@ struct GatewayUplink
     // be queued (link down, queue full).
     bool (*publish)(NightMare::Message message);
 
-    // Topic filters the far side should deliver. An uplink that already takes
-    // everything (MQTT subscribes to the namespace wildcard) accepts and ignores
-    // them. Called from the gateway tick.
+    // Topic filters the far side should deliver: what this gateway's nodes
+    // subscribe to, forwarded by the core. An uplink that already takes
+    // everything (MQTT subscribes to the namespace wildcard) has maxFilters 0 and
+    // is not asked. Called from the gateway tick.
     bool (*subscribe)(const char *filter);
     bool (*unsubscribe)(const char *filter);
-    // The most filters the uplink holds at once; 0 = no limit.
+    // The most filters the uplink holds at once; 0 = no limit. It widens them to
+    // fit (Core/SubscriptionPlan.h).
     uint16_t maxFilters;
 
     // Waits until everything published so far has reached the far side, or the

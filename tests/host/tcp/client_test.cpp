@@ -145,6 +145,20 @@ int main(int argc, char **argv)
     quiet.join();
     CHECK(a.client.connected() && b.client.connected());
 
+    // A full table: the node hears which filter was refused, and keeps its session.
+    std::vector<std::string> refused;
+    a.client.onRefused([&](const std::string &filter) { refused.push_back(filter); });
+    for (int i = 0; i < 130; ++i)
+        a.client.subscribe(("full/" + std::to_string(i)).c_str());
+    a.run(400);
+    CHECK(a.client.connected());
+    // One was already held, so the last three do not fit in 128.
+    CHECK(refused.size() == 3 && refused.back() == "full/129");
+    CHECK(a.client.unsubscribe("full/0") && a.client.subscribe("full/129"));
+    a.run(200);
+    CHECK(refused.size() == 3);
+    a.client.onRefused(nullptr);
+
     // Last Will: a goodbye discards it, a drop publishes it.
     const uint8_t off[] = {'o', 'f', 'f'};
     CHECK(a.client.setLastWill("adler/status", off, 3, true));

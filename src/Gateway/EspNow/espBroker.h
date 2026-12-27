@@ -17,6 +17,8 @@ bool espBroker_init(const uint8_t *psk, size_t pskLength);
 // gateway without sending anything first. Must be called from the gateway
 // task, the only owner of the device table.
 void espBroker_process(void);
+// Appends every node's subscriptions. Gateway tick.
+void espBroker_filters(std::vector<std::string> &out);
 
 // Publishes (through espBroker_onMessage) the Last Will of every connected
 // session and forgets it. The first step of ending the link on purpose: the

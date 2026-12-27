@@ -27,7 +27,7 @@ namespace NightMare
     // broker keeps for it. Session and broker state go away together.
     class Device
     {
-        static constexpr size_t MaxSubscriptions = 32;
+        static constexpr size_t MaxSubscriptions = 128;
 
         MacAddress clientMac_;
         MacAddress linkMac_;

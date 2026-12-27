@@ -400,6 +400,37 @@ The call returns `true` only if the request was accepted for connection.
 
 It does not mean the remote device accepted the requested state.
 
+## What set and invoke answer
+
+`RemoteState::setValue()` and `RemoteAction::invoke()` return a `SendResult`. It
+says whether the request left this board, never whether the owner acted: there is
+no reply. It converts to `bool` (true only for `Sent`), so `if (pump.invoke())`
+and `return light.setValue(true);` work as they are.
+
+```cpp
+const SendResult result = pump.invoke(R"({"seconds":30})");
+if (!result)
+    Serial.println(result.text()); // "offline", "not connected", ...
+```
+
+| `result.code` | Nothing was sent because |
+| --- | --- |
+| `SendCode::Sent` | it was sent |
+| `Offline` | the owner's status says it is offline, or it slept past twice its `ttl_s` |
+| `Asleep` | the owner's status says it is sleeping |
+| `NotConnected` | there is no connection, or it refused the message |
+| `NotBound` | the resource is not bound or has no source |
+| `NotWritable` | the resource is read-only |
+| `BadSize` | the value is empty or the payload is over 2048 bytes. An empty invoke is valid |
+| `BadArgs` | the arguments do not match a schema this caller declared (with `NM_ENABLE_ACTION_PAYLOAD_ASSERTION`), or console text does not decode |
+
+The sender does not otherwise look at what a payload says. That is the owner's job.
+
+To know whether an owner is there, a device reads the status of the owners it can
+command. It already receives every status through `+/status`, so this costs no
+extra subscription. Before any status arrives the request is sent. Only the owner's own status is checked, not those of the gateways above
+it.
+
 ## Optimistic RemoteState behavior
 
 RemoteState uses `OPTIMISTIC` synchronization by default.

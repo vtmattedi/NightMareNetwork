@@ -90,6 +90,7 @@ namespace NightMare::EspNowClient
         uint16_t nextMessageId = 1;
         StateCallback stateCallback = nullptr;
         MessageCallback messageCallback = nullptr;
+        RefusedCallback refusedCallback = nullptr;
 
         bool willSet = false;
         std::vector<uint8_t> willRaw;
@@ -420,7 +421,8 @@ namespace NightMare::EspNowClient
         };
         static constexpr uint32_t ControlRetryMs = 400;
         static constexpr uint8_t ControlMaxTries = 4; // the first send and three repeats
-        static constexpr size_t ControlMaxPending = 16;
+        // A node asks for all its filters at once when it connects.
+        static constexpr size_t ControlMaxPending = 144;
         std::vector<PendingControl> pendingControl;
 
         static bool isAckedControl(FrameType type)
@@ -457,6 +459,18 @@ namespace NightMare::EspNowClient
                     return;
                 }
             }
+        }
+
+        // The filter of the SUBSCRIBE with this id, empty when it is not one.
+        std::string pendingFilter(uint16_t id)
+        {
+            if (pendingMutex == nullptr)
+                return std::string();
+            Guard guard(pendingMutex);
+            for (const PendingControl &entry : pendingControl)
+                if (entry.id == id && entry.type == FrameType::SUBSCRIBE)
+                    return std::string(entry.data.begin(), entry.data.end());
+            return std::string();
         }
 
         void clearControl()
@@ -956,10 +970,19 @@ namespace NightMare::EspNowClient
                 startHandshake();
                 return;
             case ErrorCode::REJECTED:
+            {
+                const std::string filter = pendingFilter(frame.header.messageId);
                 forgetControl(frame.header.messageId); // a refusal does not change on a repeat
                 LOG_WARNING(TagLink, "gateway refused request #%u (subscription table full?)",
                             frame.header.messageId);
+                RefusedCallback callback;
+                portENTER_CRITICAL(&lock);
+                callback = refusedCallback;
+                portEXIT_CRITICAL(&lock);
+                if (callback != nullptr && !filter.empty())
+                    callback(filter.c_str());
                 return;
+            }
             case ErrorCode::INVALID_FRAME:
                 LOG_WARNING(TagLink, "gateway reports an invalid frame from us");
                 return;
@@ -1480,6 +1503,13 @@ namespace NightMare::EspNowClient
     {
         portENTER_CRITICAL(&lock);
         messageCallback = callback;
+        portEXIT_CRITICAL(&lock);
+    }
+
+    void onRefused(RefusedCallback callback)
+    {
+        portENTER_CRITICAL(&lock);
+        refusedCallback = callback;
         portEXIT_CRITICAL(&lock);
     }
 

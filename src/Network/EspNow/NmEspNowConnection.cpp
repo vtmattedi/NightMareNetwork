@@ -232,6 +232,9 @@ bool begin()
 
     NightMare::EspNowClient::onState(onState);
     NightMare::EspNowClient::onMessage(onMessage);
+    NightMare::EspNowClient::onRefused([](const char *filter) {
+        NightMare::OnSubscribeRefused(NightMare::ConnectionType::ESP_NOW, filter);
+    });
 
     workerRun = true;
     workerExited = false;
@@ -256,6 +259,7 @@ void end()
     NightMare::EspNowClient::end();
     NightMare::EspNowClient::onState(nullptr);
     NightMare::EspNowClient::onMessage(nullptr);
+    NightMare::EspNowClient::onRefused(nullptr);
     workerRun = false;
     for (int i = 0; i < 100 && !workerExited; ++i)
         vTaskDelay(pdMS_TO_TICKS(10));

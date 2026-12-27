@@ -3,6 +3,7 @@
 #if NM_ENABLE_RESOURCES
 #include "NetResources.h"
 #include <ArduinoJson.h>
+#include <vector>
 
 // Implement this at the connection boundary. A successful return means that the
 // message was accepted for publishing; it does not acknowledge execution by another device.
@@ -185,14 +186,33 @@ private:
 
     // Resource methods delegate here. A managed write keeps local truth even if
     // publication fails; a remote request succeeds only when it was transported.
-    bool setValue(NetValueResource &resource, const std::string &encoded);
+    SendResult setValue(NetValueResource &resource, const std::string &encoded);
     bool setAvailability(NetValueResource &resource, bool available);
     bool setAdvertisementPolicy(NetValueResource &resource, int32_t milliseconds);
     bool setHardwarePolicy(NetValueResource &resource, const HardwarePolicy &policy);
     bool setHardwareConnected(NetValueResource &resource, bool connected);
     bool setPollOverride(NetValueResource &resource, int32_t milliseconds);
     bool resetPollOverride(NetValueResource &resource);
-    bool invoke(NetActionResource &resource, const std::string &payload);
+    SendResult invoke(NetActionResource &resource, const std::string &payload);
+
+    // SEND-1: a set or an invoke is not sent to an owner whose status says it
+    // cannot take it. Only owners this device can command are followed.
+    struct OwnerStatus
+    {
+        std::string owner;
+        std::string generation; // Only a gateway has one (GW-2).
+        bool online = true;
+        bool asleep = false;
+        uint32_t sleepSince = 0; // Unix seconds, 0 when the status had none.
+        uint32_t sleepTtlS = 0;  // 0 when only something outside wakes it.
+        uint32_t receivedMs = 0;
+    };
+    static bool commands(const NetResource &resource);
+    bool ownerCommanded(const std::string &deviceName, const NetResource *exclude) const;
+    void unfollowOwner(const std::string &deviceName);
+    void applyOwnerStatus(const std::string &deviceName, const std::string &message);
+    // Sent when nothing known says otherwise, including before any status.
+    SendCode ownerState(const std::string &deviceName) const;
     /// @brief Publishes one occurrence of a Managed event, transient. True only
     /// when the connection accepted it.
     bool fire(NetEventResource &resource, const std::string &encoded);
@@ -285,6 +305,7 @@ private:
     bool applyRemoteEvent(NetEventResource &event, const std::string &message);
 
     NetResource *resources_[MaxResources] = {};
+    std::vector<OwnerStatus> ownerStatuses_;
     int resourceCount_ = 0;
     ResourcePublisher *publisher_ = nullptr;   // Non-owning.
     ResourceSubscriber *subscriber_ = nullptr; // Non-owning.

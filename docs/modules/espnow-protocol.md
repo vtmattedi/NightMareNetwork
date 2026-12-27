@@ -521,13 +521,15 @@ with `ERROR REJECTED` when it refuses. The client keeps each one until it is ans
 session itself is still alive. A repeat is harmless: subscribing twice, setting the same will twice and
 removing a filter that is not there (an UNSUBSCRIBE repeated after a lost ACK) all answer `ACK`. A refusal
 is not repeated. The pending frames are dropped when the session ends, since the next session subscribes
-again. Data `MESSAGE` frames are not acknowledged and not repeated; state is retained and resynced.
+again. A gateway keeps 128 filters for a session (32 before library support for spec SUB); a node told
+`REJECTED` widens its filters to fit ([network](network.md#subscriptions-and-the-gateways-limit)). Data `MESSAGE` frames are not acknowledged and not repeated; state is retained and resynced.
 
 ## Reconnect restoration
 
 `EspNowClient` keeps no subscriptions. A SUBSCRIBE or UNSUBSCRIBE call sends
-one frame only while the authenticated session is CONNECTED. `NmConnection`
-also keeps no subscriptions. The ESP-NOW CONNECTED event reaches the connection
+one frame only while the authenticated session is CONNECTED, and `onRefused()`
+reports the filter of a refused one. `NmConnection` knows what was asked for and
+what the session holds, and forgets the latter with each new session. The ESP-NOW CONNECTED event reaches the connection
 coordinator through `NmEspNowConnection`; when ESP-NOW becomes active, each
 framework owner and the firmware connect callback install their own filters.
 
@@ -606,9 +608,8 @@ Error payloads never carry secret-derived material.
   make a client restart its handshake. It cannot authenticate as the gateway,
   but repeated frames are a denial of service similar to radio jamming.
 - **V2 framing** is reserved but has no runtime.
-- **SUBSCRIBE is not retried within a session.** A SUBSCRIBE lost on the air
-  during connection-level restoration is not re-sent until the active
-  transport is restored again.
+- **A SUBSCRIBE can still be lost.** It is sent four times at most; after that it
+  is not sent again until the next session.
 
 ## Tests
 

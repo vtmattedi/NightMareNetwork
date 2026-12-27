@@ -2,16 +2,20 @@
 #if NM_GATEWAY_ESPNOW_UPLINK
 
 #include <Core/Logs.h>
+#include <Core/SubscriptionPlan.h>
 #include <Core/Time.h>
 #include <Gateway/GatewayState.h>
 #include <Network/EspNow/EspNowClient.h>
+#include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
 #include <new>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -72,21 +76,86 @@ bool send(const NightMare::Message &message)
     return false;
 }
 
-// One wildcard per kind of request instead of one filter per node: the parent
-// keeps 32 filters for a session, and a few Zigbee devices would use them up.
-bool subscribeAll()
+// What the gateway core asked for beyond the fixed filters, and what the parent
+// refused. Both under s_filterLock.
+std::mutex s_filterLock;
+std::vector<std::string> s_wanted;
+std::vector<std::string> s_added; // asked for since the last pass
+std::vector<std::string> s_refused;
+bool s_filtersChanged = false;
+NightMare::SubscriptionSync s_sync(NightMare::LinkFilterLimit); // uplink task only
+
+// Sets, invokes and the gateway's own topics, one wildcard per kind rather than
+// one filter per node; then whatever its nodes subscribe to.
+std::vector<std::string> declaredFilters()
 {
-    const std::string own = GatewayState::id() + "/#";
-    const char *const filters[] = {
-        "+/resource/+/set", "+/resource/+/invoke", own.c_str(), "all/console/in", "Control/time",
+    std::vector<std::string> declared = {"+/resource/+/set", "+/resource/+/invoke", GatewayState::id() + "/#",
+                                         "all/console/in", "Control/time",
 #if NM_ENABLE_HOSTED_NODES
-        "+/status", // another host may take over one of our nodes
+                                         "+/status", // another host may take over one of our nodes
 #endif
     };
-    for (const char *filter : filters)
-        if (!Client::subscribe(filter))
-            return false;
-    return true;
+    std::lock_guard<std::mutex> guard(s_filterLock);
+    declared.insert(declared.end(), s_wanted.begin(), s_wanted.end());
+    return declared;
+}
+
+bool apply(const std::vector<NightMare::SubscriptionSync::Change> &changes)
+{
+    bool sent = true;
+    for (const auto &change : changes)
+        sent = (change.subscribe ? Client::subscribe(change.filter.c_str())
+                                 : Client::unsubscribe(change.filter.c_str())) &&
+               sent;
+    return sent;
+}
+
+bool subscribeAll()
+{
+    {
+        std::lock_guard<std::mutex> guard(s_filterLock);
+        s_added.clear();
+        s_refused.clear();
+        s_filtersChanged = false;
+    }
+    s_sync.reset(); // a new session holds nothing
+    return apply(s_sync.update(declaredFilters()));
+}
+
+// Filters that came or went since the session opened.
+void syncFilters()
+{
+    if (!s_ready)
+        return;
+    std::vector<std::string> added, refused;
+    bool changed;
+    {
+        std::lock_guard<std::mutex> guard(s_filterLock);
+        added.swap(s_added);
+        refused.swap(s_refused);
+        changed = s_filtersChanged;
+        s_filtersChanged = false;
+    }
+    for (const std::string &filter : refused)
+        changed = s_sync.refused(filter) || changed;
+    if (!changed)
+        return;
+    const std::vector<std::string> declared = declaredFilters();
+    // A filter already covered is asked for again, which replays what is retained.
+    for (const std::string &filter : added)
+        apply(s_sync.update(declared, &filter));
+    apply(s_sync.update(declared));
+}
+
+// ESP-NOW receive task.
+void onRefused(const char *filter)
+{
+    {
+        std::lock_guard<std::mutex> guard(s_filterLock);
+        s_refused.emplace_back(filter);
+        s_filtersChanged = true;
+    }
+    wake();
 }
 
 // Our state goes up before we subscribe, so the parent's retained replay cannot
@@ -150,6 +219,7 @@ void start()
     }
     Client::onState(onState);
     Client::onMessage(onMessage);
+    Client::onRefused(onRefused);
     // The client repeats the will to the parent in every new session.
     const std::string will = GatewayState::offlineWillJson();
     if (!Client::setLastWill(GatewayState::statusTopic().c_str(), reinterpret_cast<const uint8_t *>(will.data()),
@@ -197,9 +267,29 @@ bool publish(NightMare::Message message)
     return true;
 }
 
-// subscribeAll() already covers what the gateway and its nodes need.
-bool acceptFilter(const char *)
+bool subscribe(const char *filter)
 {
+    {
+        std::lock_guard<std::mutex> guard(s_filterLock);
+        s_wanted.emplace_back(filter);
+        s_added.emplace_back(filter);
+        s_filtersChanged = true;
+    }
+    wake();
+    return true;
+}
+
+bool unsubscribe(const char *filter)
+{
+    {
+        std::lock_guard<std::mutex> guard(s_filterLock);
+        const auto it = std::find(s_wanted.begin(), s_wanted.end(), filter);
+        if (it == s_wanted.end())
+            return false;
+        s_wanted.erase(it);
+        s_filtersChanged = true;
+    }
+    wake();
     return true;
 }
 
@@ -216,6 +306,7 @@ void espNowUplink_process()
 {
     if (s_sessionUp && !s_ready)
         openSession();
+    syncFilters();
     drainQueue();
     askForTime();
 }
@@ -223,7 +314,7 @@ void espNowUplink_process()
 const GatewayUplink &espNow_uplink()
 {
     static const GatewayUplink uplink = {
-        "espnow", start, stop, connected, publish, acceptFilter, acceptFilter, 0, flush,
+        "espnow", start, stop, connected, publish, subscribe, unsubscribe, NightMare::LinkFilterLimit, flush,
     };
     return uplink;
 }

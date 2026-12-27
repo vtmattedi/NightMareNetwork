@@ -6,6 +6,8 @@
 #include <Core/Text.h>
 #include <Core/PlatformClock.h>
 #include <Network/NmConnection.h>
+#include <string>
+#include <vector>
 
 namespace NightMare
 {
@@ -37,6 +39,10 @@ void OnConnectivityStateChanged();
 // remembered. Each owner installs its filters again from the connected event.
 bool TransportSubscribe(const char *topicFilter);
 bool TransportUnsubscribe(const char *topicFilter);
+// The gateway answered a SUBSCRIBE with a refusal. Safe from any task.
+void OnSubscribeRefused(ConnectionType connection, const std::string &filter);
+// Everything asked of the transport, by the library and the application.
+std::vector<std::string> DeclaredSubscriptions();
 // Whether MQTT should carry the device's status Last Will right now. False
 // only while ESP-NOW is the transport and is going to stay it.
 bool MqttMayHoldPresence();

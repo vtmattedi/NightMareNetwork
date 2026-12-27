@@ -221,6 +221,8 @@ bool tcpIngress_hasConnections()
     return s_server.connectionCount() != 0;
 }
 
+void tcpIngress_filters(std::vector<std::string> &out) { s_server.filters(out); }
+
 size_t tcpIngress_sessionCount()
 {
     return s_server.sessionCount();

@@ -66,6 +66,9 @@ std::string gatewayId();
 
 void onState(StateCallback callback);
 void onMessage(MessageCallback callback);
+// The gateway refused a subscribe(). Runs on the receive task: do not send from it.
+using RefusedCallback = void (*)(const char *filter);
+void onRefused(RefusedCallback callback);
 
 // Sent only while CONNECTED. Each logical owner calls this again after the
 // transport reports a completed authenticated session.

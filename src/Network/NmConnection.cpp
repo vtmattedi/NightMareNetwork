@@ -41,6 +41,7 @@
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include <algorithm>
+#include <Core/SubscriptionPlan.h>
 #include <atomic>
 #include <cstring>
 #include <vector>
@@ -94,6 +95,30 @@ namespace NightMare
         std::vector<std::string> tcpFilters;
         // Absolute filters (SubscribeGlobal): MQTT only, installed on every MQTT connect.
         std::vector<std::string> globalFilters;
+        // TransportSubscribe(): what the library itself asked for. Without a
+        // limit: a declared Resource always gets its topic.
+        std::vector<std::string> frameworkFilters;
+
+        // What each link's session actually holds (SUB rules).
+        NightMare::SubscriptionSync mqttSync;
+        NightMare::SubscriptionSync espNowSync(NightMare::LinkFilterLimit);
+        NightMare::SubscriptionSync tcpSync(NightMare::LinkFilterLimit);
+        SemaphoreHandle_t syncMutex = nullptr;
+        std::vector<std::pair<ConnectionType, std::string>> refusedFilters; // under filterMutex
+        std::atomic<bool> batching{false}; // many filters coming: send once, after
+
+        NightMare::SubscriptionSync *connectionSync(ConnectionType connection)
+        {
+            switch (connection)
+            {
+            case ConnectionType::MQTT: return &mqttSync;
+            case ConnectionType::ESP_NOW: return &espNowSync;
+            case ConnectionType::TCP: return &tcpSync;
+            case ConnectionType::GATEWAY:
+            case ConnectionType::AUTO: break;
+            }
+            return nullptr;
+        }
 
         bool ensureFilterMutex()
         {
@@ -145,16 +170,6 @@ namespace NightMare
             const bool found = it != table.end();
             if (found)
                 table.erase(it);
-            xSemaphoreGive(filterMutex);
-            return found;
-        }
-
-        bool containsFilter(const std::vector<std::string> &table, const char *filter)
-        {
-            if (!ensureFilterMutex())
-                return false;
-            xSemaphoreTake(filterMutex, portMAX_DELAY);
-            const bool found = std::find(table.begin(), table.end(), filter) != table.end();
             xSemaphoreGive(filterMutex);
             return found;
         }
@@ -669,20 +684,147 @@ namespace NightMare
             gResourcesManager.setPublisher(&resourceAdapter);
         }
 
-        void installFilters(ConnectionType connection, const std::vector<std::string> &filters)
+        // Every topic this link has to bring: its own SubscribeOn() filters, and
+        // the transport's when it is the transport.
+        std::vector<std::string> declaredFilters(ConnectionType connection)
         {
-            for (const std::string &filter : filters)
-                if (!driverSubscribe(connection, filter.c_str()))
-                    LOG_WARNING("NET", "Subscription %s on %s was not accepted", filter.c_str(),
-                                ConnectionTypeName(connection));
+            std::vector<std::string> declared;
+            if (std::vector<std::string> *own = connectionFilters(connection))
+                declared = copyFilters(*own);
+            if (connection == selectedConnection)
+                for (const std::vector<std::string> *table : {&frameworkFilters, &transportFilters})
+                {
+                    const std::vector<std::string> more = copyFilters(*table);
+                    declared.insert(declared.end(), more.begin(), more.end());
+                }
+            return declared;
+        }
+
+        // What a link still has to be told. Under filterMutex.
+        struct SyncRequest
+        {
+            bool wanted = false;
+            bool reset = false; // the link has a new session
+            bool again = false;
+            std::vector<std::string> added;
+        };
+        SyncRequest syncRequests[8]; // by ConnectionType
+
+        void runSync(ConnectionType connection, SyncRequest &request)
+        {
+            NightMare::SubscriptionSync &sync = *connectionSync(connection);
+            if (request.reset)
+                sync.reset();
+            if (!connectionConnected(connection))
+                return;
+            const bool hadEverything = sync.takesEverything();
+            const auto send = [&](const std::vector<NightMare::SubscriptionSync::Change> &changes) {
+                for (const auto &change : changes)
+                {
+                    if (!change.subscribe)
+                        driverUnsubscribe(connection, change.filter.c_str());
+                    else if (!driverSubscribe(connection, change.filter.c_str()))
+                        LOG_WARNING("NET", "Subscription %s on %s was not sent", change.filter.c_str(),
+                                    ConnectionTypeName(connection));
+                }
+            };
+            const std::vector<std::string> declared = declaredFilters(connection);
+            if (request.again)
+                send(sync.update(declared, nullptr, true));
+            else
+            {
+                for (const std::string &added : request.added)
+                    send(sync.update(declared, &added));
+                send(sync.update(declared));
+            }
+            if (!hadEverything && sync.takesEverything())
+                LOG_WARNING("NET", "Too many topics for %s: now receiving everything",
+                            ConnectionTypeName(connection));
+        }
+
+        // One task sends at a time and no other waits for it: a subscribe may come
+        // from the MQTT client's own task, which holds the client's lock while the
+        // sender waits for it.
+        void drainSyncs()
+        {
+            if (syncMutex == nullptr)
+                syncMutex = xSemaphoreCreateMutex();
+            if (syncMutex == nullptr || batching.load())
+                return;
+            bool more = true;
+            while (more && xSemaphoreTake(syncMutex, 0) == pdTRUE)
+            {
+                for (size_t i = 0; i < sizeof(syncRequests) / sizeof(syncRequests[0]); ++i)
+                {
+                    SyncRequest request;
+                    xSemaphoreTake(filterMutex, portMAX_DELAY);
+                    std::swap(request, syncRequests[i]);
+                    xSemaphoreGive(filterMutex);
+                    if (request.wanted)
+                        runSync(static_cast<ConnectionType>(i), request);
+                }
+                xSemaphoreGive(syncMutex);
+                // Asked for while we were sending.
+                more = false;
+                xSemaphoreTake(filterMutex, portMAX_DELAY);
+                for (const SyncRequest &request : syncRequests)
+                    more = more || request.wanted;
+                xSemaphoreGive(filterMutex);
+            }
+        }
+
+        // Makes the link hold what is declared. `added` is a filter just asked
+        // for; `again` asks for everything once more.
+        void syncFilters(ConnectionType connection, const char *added = nullptr, bool again = false,
+                         bool reset = false)
+        {
+            if (connectionSync(connection) == nullptr || !ensureFilterMutex())
+                return;
+            xSemaphoreTake(filterMutex, portMAX_DELAY);
+            SyncRequest &request = syncRequests[static_cast<size_t>(connection)];
+            request.wanted = true;
+            request.again = request.again || again;
+            request.reset = request.reset || reset;
+            if (added != nullptr)
+                request.added.emplace_back(added);
+            xSemaphoreGive(filterMutex);
+            drainSyncs();
+        }
+
+        // Refusals arrive on a link's receive task, which must not send.
+        void handleRefusedFilters()
+        {
+            std::vector<std::pair<ConnectionType, std::string>> refused;
+            if (!ensureFilterMutex())
+                return;
+            xSemaphoreTake(filterMutex, portMAX_DELAY);
+            refused.swap(refusedFilters);
+            xSemaphoreGive(filterMutex);
+            for (const auto &entry : refused)
+            {
+                NightMare::SubscriptionSync *sync = connectionSync(entry.first);
+                LOG_WARNING("NET", "%s refused the subscription %s", ConnectionTypeName(entry.first),
+                            entry.second.c_str());
+                if (sync != nullptr && sync->refused(entry.second))
+                    syncFilters(entry.first);
+            }
         }
 
         void notifyConnectedOwners()
         {
+            // Their owners ask for them again, so names that changed drop out.
+            if (ensureFilterMutex())
+            {
+                xSemaphoreTake(filterMutex, portMAX_DELAY);
+                frameworkFilters.clear();
+                xSemaphoreGive(filterMutex);
+            }
+            batching = true;
             gResourcesManager.subscribeAll();
             GatewayCandidateOnConnected();
             NmMessageRouter::onConnected();
-            installFilters(selectedConnection, copyFilters(transportFilters));
+            batching = false;
+            syncFilters(selectedConnection, nullptr, true);
             emitConnect();
             flushDeferred();
         }
@@ -810,7 +952,7 @@ namespace NightMare
         if (added < 0)
             return false;
         if (added > 0 && transportConnected())
-            driverSubscribe(selectedConnection, topicFilter);
+            syncFilters(selectedConnection, topicFilter);
         return true;
     }
 
@@ -819,7 +961,7 @@ namespace NightMare
         if (!ValidTopicFilter(topicFilter))
             return false;
         if (removeFilter(transportFilters, topicFilter) && transportConnected())
-            driverUnsubscribe(selectedConnection, topicFilter);
+            syncFilters(selectedConnection);
         return true;
     }
 
@@ -922,7 +1064,7 @@ namespace NightMare
         if (added < 0)
             return false;
         if (added > 0 && connectionConnected(connection))
-            driverSubscribe(connection, topicFilter);
+            syncFilters(connection, topicFilter);
         return true;
     }
 
@@ -933,11 +1075,8 @@ namespace NightMare
             return false;
         if (!removeFilter(*table, topicFilter) || !connectionConnected(connection))
             return true;
-        // The same filter may still be wanted on the transport.
-        const bool stillWanted = connection == selectedConnection && transportConnected() &&
-                                 containsFilter(transportFilters, topicFilter);
-        if (!stillWanted)
-            driverUnsubscribe(connection, topicFilter);
+        // It stays if the transport still wants it: the plan sees to that.
+        syncFilters(connection);
         return true;
     }
 
@@ -1070,8 +1209,8 @@ namespace NightMare
     {
         // The connection's own filters come back with every session of it,
         // whichever connection is the transport.
-        if (std::vector<std::string> *table = connectionFilters(connection))
-            installFilters(connection, copyFilters(*table));
+        // A new session holds nothing.
+        syncFilters(connection, nullptr, false, true);
 #if NM_ENABLE_MQTT
         if (connection == ConnectionType::MQTT)
             for (const std::string &filter : copyFilters(globalFilters))
@@ -1080,6 +1219,8 @@ namespace NightMare
                                 filter.c_str());
 #endif
         reevaluateRouting();
+        // What routing did not already send, such as SubscribeOn() filters.
+        syncFilters(connection);
     }
 
     void OnDisconnectedIngress(ConnectionType connection)
@@ -1146,6 +1287,7 @@ namespace NightMare
 
     void ConnectionTick()
     {
+        handleRefusedFilters();
         reevaluateRouting();
 #if NM_MESSAGE_QUEUE_DEPTH > 0 && NM_DELIVER_IN_TICK
         DeliverEvents(0);
@@ -1186,16 +1328,47 @@ namespace NightMare
 
     bool TransportSubscribe(const char *topicFilter)
     {
-        if (!ValidTopicFilter(topicFilter) || !transportConnected())
+        if (!ValidTopicFilter(topicFilter) || !ensureFilterMutex())
             return false;
-        return driverSubscribe(selectedConnection, topicFilter);
+        xSemaphoreTake(filterMutex, portMAX_DELAY);
+        if (std::find(frameworkFilters.begin(), frameworkFilters.end(), topicFilter) == frameworkFilters.end())
+            frameworkFilters.emplace_back(topicFilter);
+        xSemaphoreGive(filterMutex);
+        if (!transportConnected())
+            return false;
+        // The gateway's broker takes everything.
+        if (selectedConnection != ConnectionType::GATEWAY)
+            syncFilters(selectedConnection, topicFilter);
+        return true;
     }
 
     bool TransportUnsubscribe(const char *topicFilter)
     {
-        if (!ValidTopicFilter(topicFilter) || !transportConnected())
+        if (!ValidTopicFilter(topicFilter))
             return false;
-        return driverUnsubscribe(selectedConnection, topicFilter);
+        const bool removed = removeFilter(frameworkFilters, topicFilter);
+        if (!transportConnected())
+            return false;
+        if (removed)
+            syncFilters(selectedConnection);
+        return true;
+    }
+
+    void OnSubscribeRefused(ConnectionType connection, const std::string &filter)
+    {
+        if (!ensureFilterMutex())
+            return;
+        xSemaphoreTake(filterMutex, portMAX_DELAY);
+        refusedFilters.emplace_back(connection, filter);
+        xSemaphoreGive(filterMutex);
+    }
+
+    std::vector<std::string> DeclaredSubscriptions()
+    {
+        std::vector<std::string> declared = copyFilters(frameworkFilters);
+        const std::vector<std::string> app = copyFilters(transportFilters);
+        declared.insert(declared.end(), app.begin(), app.end());
+        return declared;
     }
 
     bool MqttMayHoldPresence()
@@ -1217,6 +1390,11 @@ namespace NightMare
         // what it subscribed to, as it would from a broker.
         if (selectedConnection == ConnectionType::GATEWAY &&
             !anyFilterMatches(transportFilters, topic))
+            return true;
+        // The same where the filters had to be widened.
+        const NightMare::SubscriptionSync *sync = connectionSync(selectedConnection);
+        if (sync != nullptr && sync->widened() && !anyFilterMatches(transportFilters, topic) &&
+            !anyFilterMatches(frameworkFilters, topic))
             return true;
         const ReceivedMessage message = {topic, payload, length, retained,
                                          static_cast<ConnectionType>(selectedConnection), true};

@@ -58,6 +58,53 @@ enum class ResourceFreshness : uint8_t
 
 // NetValueType lives in NetCodec.h, beside the T -> NetValueType mapping.
 
+/// Why a set or an invoke did or did not leave this board.
+enum class SendCode : uint8_t
+{
+    Sent,         // The connection accepted it. Never that the owner acted.
+    Offline,      // The owner's status says it is offline.
+    Asleep,       // The owner's status says it is sleeping.
+    NotConnected, // Nothing to send on, or the connection refused it.
+    NotBound,     // Not bound, or no source configured.
+    NotWritable,  // The resource is read-only.
+    BadSize,      // An empty set, or more than 2048 bytes.
+    BadArgs,      // Refused by the caller's own schema, or text that does not decode.
+};
+
+/// Result of RemoteState::setValue() and RemoteAction::invoke(). It converts to
+/// bool (true only for Sent), so code that only wants to know that still works.
+struct SendResult
+{
+    SendCode code;
+
+    SendResult(SendCode value) : code(value) {}
+    operator bool() const { return code == SendCode::Sent; }
+
+    const char *text() const
+    {
+        switch (code)
+        {
+        case SendCode::Sent:
+            return "sent";
+        case SendCode::Offline:
+            return "offline";
+        case SendCode::Asleep:
+            return "asleep";
+        case SendCode::NotConnected:
+            return "not connected";
+        case SendCode::NotBound:
+            return "no source";
+        case SendCode::NotWritable:
+            return "read-only";
+        case SendCode::BadSize:
+            return "bad size";
+        case SendCode::BadArgs:
+            return "bad arguments";
+        }
+        return "unknown";
+    }
+};
+
 // The owner is identified by its device name in the current topic format.
 struct NetDeviceIdentity
 {
@@ -318,6 +365,7 @@ std::string resolveResourceConsumeManifestTopic(const std::string &deviceName,
 
 /// @brief `<device>/resource`: the root every resource hangs below. Separate
 /// from the manifest topic, deliberately -- see DocumentFormat.
+std::string resolveResourceStatusTopic(const std::string &deviceName);
 std::string resolveResourceRootTopic(const std::string &deviceName);
 
 enum class NetSyncStrategy : uint8_t
@@ -420,7 +468,7 @@ private:
     virtual std::string encodedCurrentValue() const = 0;
     // A local caller requests a value using its wire representation. Remote
     // values retain their normal optimistic-write behaviour through this path.
-    virtual bool requestEncodedValue(const std::string &encoded) = 0;
+    virtual SendResult requestEncodedValue(const std::string &encoded) = 0;
     // Ingress of owner state: this value is now the truth.
     virtual bool applyEncodedOwnerValue(const std::string &encoded) = 0;
     // Ingress of a /set request aimed at a value this device owns.
@@ -432,7 +480,7 @@ private:
     // True while a local write should still shadow owner state.
     bool optimisticActive() const;
     // Access check plus manager dispatch for an application-initiated write.
-    bool dispatchLocalWrite(const std::string &encoded);
+    SendResult dispatchLocalWrite(const std::string &encoded);
     void noteLocalWrite();
     void noteOwnerUpdate();
 
@@ -493,15 +541,16 @@ protected:
         return dispatchLocalWrite(encoded);
     }
 
-    bool setRemoteValue(const T &value)
+    SendResult setRemoteValue(const T &value)
     {
         const T previous = getValueImpl();
-        if (!dispatchLocalWrite(NetCodec<T>::encode(value)))
-            return false;
+        const SendResult sent = dispatchLocalWrite(NetCodec<T>::encode(value));
+        if (!sent)
+            return sent;
         optimisticValue_ = value;
         noteLocalWrite();
         notifyIfEffectiveChanged(previous);
-        return true;
+        return sent;
     }
 
     bool hasValueImpl() const { return NetValueResource::hasValueImpl(); }
@@ -511,11 +560,11 @@ private:
     std::string encodedValue() const override { return NetCodec<T>::encode(authoritativeValue_); }
     std::string encodedCurrentValue() const override { return NetCodec<T>::encode(getValueImpl()); }
 
-    bool requestEncodedValue(const std::string &encoded) override
+    SendResult requestEncodedValue(const std::string &encoded) override
     {
         T requested = T();
         if (!NetCodec<T>::decode(encoded, requested))
-            return false;
+            return SendCode::BadArgs;
         return setRemoteValue(requested);
     }
 
@@ -713,7 +762,7 @@ public:
     }
 
     const T &getValue() const { return this->getValueImpl(); }
-    bool setValue(const T &value) { return this->setRemoteValue(value); }
+    SendResult setValue(const T &value) { return this->setRemoteValue(value); }
     bool hasValue() const { return this->hasValueImpl(); }
     bool isStale() const { return this->isStaleImpl(); }
 
@@ -795,7 +844,7 @@ private:
 
 protected:
     // Application -> remote owner.
-    bool dispatchInvoke(const std::string &payload);
+    SendResult dispatchInvoke(const std::string &payload);
 
 private:
     const ActionArgMetadata *arguments_ = nullptr;
@@ -876,11 +925,11 @@ public:
     }
     bool clearSource() { return this->clearRemoteSource(); }
 
-    /// @brief Application intent. True means the invocation was accepted for
-    /// connection, not that the remote action ran or succeeded; use the
-    /// controlled console or MQTTP path when the result matters. Fails when
-    /// unbound, because nothing was sent.
-    bool invoke(const std::string &payload = std::string()) { return dispatchInvoke(payload); }
+    /// @brief Application intent. Sent (true) means the invocation was accepted
+    /// by the connection, not that the remote action ran or succeeded; use the
+    /// controlled console or MQTTP path when that matters. Any other code means
+    /// nothing was sent.
+    SendResult invoke(const std::string &payload = std::string()) { return dispatchInvoke(payload); }
 };
 
 /// @brief Manager-facing event: a transient report that something happened.

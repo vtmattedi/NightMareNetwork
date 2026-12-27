@@ -20,6 +20,7 @@
 #include <Gateway/GatewayNode.h>
 #include <Gateway/GatewayResources.h>
 #include <Core/StateStore.h>
+#include <Network/NmConnectionInternal.h>
 #if NM_ENABLE_WIFI_RADIO
 #include <Network/WiFiRadio/NmWifiRadioService.h>
 #endif
@@ -39,6 +40,7 @@
 #include <mutex>
 #include <new>
 #include <utility>
+#include <vector>
 
 static const char *TAG = "gateway";
 
@@ -925,6 +927,39 @@ static void restoreControls()
     s_hardwareTrace.store(remembered(TRACE_KEY, s_hardwareTrace.load()));
 }
 
+// A parent gateway sends only what it is asked for, so this gateway asks for what
+// its nodes (and it) subscribe to. An uplink without a limit, MQTT, takes all.
+static void forwardSubscriptions()
+{
+    static std::vector<std::string> asked;
+    static uint32_t lastMs = 0;
+    const uint32_t nowMs = (uint32_t)(esp_timer_get_time() / 1000);
+    if (s_uplink == nullptr || s_uplink->maxFilters == 0 || nowMs - lastMs < 500)
+        return;
+    lastMs = nowMs;
+
+    std::vector<std::string> wanted = NightMare::DeclaredSubscriptions();
+#if NM_GATEWAY_ESPNOW
+    if (s_espnowEnabled)
+        espBroker_filters(wanted);
+#endif
+#if NM_GATEWAY_TCP
+    if (s_tcpEnabled)
+        tcpIngress_filters(wanted);
+#endif
+    std::sort(wanted.begin(), wanted.end());
+    wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
+
+    for (const std::string &filter : asked)
+        if (!std::binary_search(wanted.begin(), wanted.end(), filter))
+            s_uplink->unsubscribe(filter.c_str());
+    std::vector<std::string> taken;
+    for (const std::string &filter : wanted)
+        if (std::binary_search(asked.begin(), asked.end(), filter) || s_uplink->subscribe(filter.c_str()))
+            taken.push_back(filter);
+    asked.swap(taken);
+}
+
 // One pass of everything the gateway does, on whichever task ticks it.
 static void gatewayStep()
 {
@@ -990,6 +1025,7 @@ static void gatewayStep()
         }
 #endif
         drainInbound();
+        forwardSubscriptions();
         publishGatewayProjection();
         break;
 

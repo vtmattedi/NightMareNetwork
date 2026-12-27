@@ -176,6 +176,9 @@ bool applyEnable()
     client.onMessage([](const std::string &topic, const std::string &payload, bool retained) {
         NightMare::OnMessageIngress(ConnectionType::TCP, topic, payload, retained);
     });
+    client.onRefused([](const std::string &filter) {
+        NightMare::OnSubscribeRefused(ConnectionType::TCP, filter);
+    });
     serviceEnabled = true;
     taskRunning = true;
     if (xTaskCreate(connectionTask, "tcp_conn", StackBytes, nullptr, 3, nullptr) != pdPASS)

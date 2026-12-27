@@ -1,8 +1,8 @@
-# NightMare Network specification 1.2
+# NightMare Network specification 1.3
 
-1.2 is final since 26 December 2026. The C++ library follows most of it and says in [implementations/cpp.md](implementations/cpp.md) what it does not do yet.
+1.3 is a draft that adds the SUB rules to 1.2, final since 26 December 2026. The C++ library follows most of it and says in [implementations/cpp.md](implementations/cpp.md) what it does not do yet.
 
-What a node has to do to be part of the network, in a form any language can implement. Version 1.0 described what the C++ library did; 1.1 adds identity, hosted nodes, types and the TCP link; 1.2 adds bridges, sleeping nodes, info, telemetry, the console, configs, time, gateways, the ESP-NOW link, jobs and updates. A reader still understands older nodes, but a node claims 1.2 only when it follows every rule for the parts it has. Links, gateways, using others, jobs and updates are parts a node may not have; the rest is for every node.
+What a node has to do to be part of the network, in a form any language can implement. Version 1.0 described what the C++ library did; 1.1 adds identity, hosted nodes, types and the TCP link; 1.2 adds bridges, sleeping nodes, info, telemetry, the console, configs, time, gateways, the ESP-NOW link, jobs and updates; 1.3 how subscriptions fit a gateway's limit. A reader still understands older nodes, but a node claims 1.2 only when it follows every rule for the parts it has. Links, gateways, using others, jobs and updates are parts a node may not have; the rest is for every node.
 
 It has three layers: **Types** (what a thing is), **Core** (what a node publishes and how it behaves) and **Links** (how messages travel).
 

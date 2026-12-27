@@ -8,6 +8,7 @@
 #include <esp_system.h>
 #include <cmath>
 #include <cstring>
+#include "CommandHelp.h"
 #include <Network/Connectivity.h>
 #include <Core/ConsoleOut.h>
 #if NM_ENABLE_OTA_STREAM
@@ -788,6 +789,12 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
         // through every branch and come back as "unrecognized" instead of saying what was wrong.
         result.result = false;
         result.response = "Parse error: " + parsedMsg.error;
+        return result;
+    }
+    if (parsedMsg.command == "HELP")
+    {
+        result.result = true;
+        result.response = commandHelpText();
         return result;
     }
 #if NM_ENABLE_JOBS

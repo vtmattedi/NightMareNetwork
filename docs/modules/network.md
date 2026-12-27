@@ -120,6 +120,26 @@ with `transport == false`, and only when it matches that connection's
 `SubscribeOn()` filters; the framework never acts on it. Filters left on a
 connection from when it was the transport therefore do not leak through.
 
+## Subscriptions and the gateway's limit
+
+A gateway keeps a limited number of filters for a session: 128 on this library,
+32 at least (spec SUB-4). Declare what you need; the connection decides what to
+send (`Core/SubscriptionPlan.h`):
+
+1. A filter that another one covers is not sent. Asking for a topic that a held
+   filter covers sends that filter again, which brings the retained messages.
+2. When they do not fit, the values of one owner become
+   `<device>/resource/+/<leaf>`, the largest groups first.
+3. Still too many: `+/resource/+/<leaf>`.
+4. Still too many: `#`, with a warning in the log.
+
+A link starts at 128 and comes down to 32 when the gateway refuses a filter. MQTT
+has no limit. However wide the filters are, `OnMessage()` and the framework get
+only what was asked for.
+
+Widening makes the gateway send more, all of it at once after a SUBSCRIBE, so a
+board that needs many topics is better served by a gateway with room for them.
+
 ## Presence follows the transport
 
 `<device>/status` has one owner: the transport. Each connection's Last Will

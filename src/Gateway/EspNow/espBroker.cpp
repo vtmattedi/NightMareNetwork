@@ -935,6 +935,18 @@ static void refreshSnapshot(void)
     xSemaphoreGive(s_snapshotLock);
 }
 
+void espBroker_filters(std::vector<std::string> &out)
+{
+    for (uint8_t i = 0; i < s_devices.getDeviceCount(); i++)
+    {
+        const NightMare::Device *device = s_devices.deviceAt(i);
+        if (device == NULL || !device->isConnected())
+            continue;
+        const std::vector<std::string> filters = device->subscriptionList();
+        out.insert(out.end(), filters.begin(), filters.end());
+    }
+}
+
 void espBroker_process(void)
 {
     if (s_rxQueue == NULL)

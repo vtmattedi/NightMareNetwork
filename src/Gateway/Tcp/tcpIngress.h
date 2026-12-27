@@ -5,6 +5,8 @@
 #if NM_GATEWAY_TCP
 #include <Gateway/GatewayIngress.h>
 #include <Gateway/Tcp/TcpServer.h>
+#include <string>
+#include <vector>
 
 extern const GatewayIngress g_tcpIngress;
 
@@ -19,6 +21,9 @@ void tcpIngress_publishWills();
 // Says goodbye to every node, then closes the port and every session. Publishes
 // no wills itself: call tcpIngress_publishWills() first.
 void tcpIngress_stop(NightMare::LinkReason reason, uint16_t retryAfterS);
+
+// Appends every node's subscriptions. Gateway tick.
+void tcpIngress_filters(std::vector<std::string> &out);
 
 // For the tick's sleep: input was left waiting, or connections are open.
 bool tcpIngress_busy();

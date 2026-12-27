@@ -949,6 +949,13 @@ bool Server::hasNode(const std::string &name) const
     return false;
 }
 
+void Server::filters(std::vector<std::string> &out) const
+{
+    for (const std::unique_ptr<Session> &session : sessions_)
+        if (session->authenticated && !session->dead)
+            out.insert(out.end(), session->subscriptions.begin(), session->subscriptions.end());
+}
+
 void Server::snapshot(std::vector<SessionInfo> &out) const
 {
     for (const std::unique_ptr<Session> &session : sessions_)

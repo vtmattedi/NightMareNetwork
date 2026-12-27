@@ -26,7 +26,7 @@ SOURCES = [
     "Gateway/Broker/Device.cpp",
     "Gateway/Broker/Message.cpp",
     "Gateway/Broker/Topic.cpp",
-    "Core/TopicFilter.cpp",
+    "Core/TopicFilter.cpp", "Core/SubscriptionPlan.cpp",
     "Network/EspNow/NightMareEspNow/Auth.cpp",
     "Network/EspNow/NightMareEspNow/Frame.cpp",
     "Network/EspNow/NightMareEspNow/Seal.cpp",

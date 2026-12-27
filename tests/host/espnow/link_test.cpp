@@ -985,6 +985,35 @@ static void testGatewayUplink()
     CHECK(contains(s_delivered, "zb-00158d0001a2b3c4/resource/light:power/set=1"));
     CHECK(contains(s_delivered, "ESP-NM-GATEWAY/console/in=PING"));
 
+    // What a node behind it asks for is asked of the parent, and dropped again.
+    const Message theirs = text("sherlock/resource/led:power/state", "1");
+    CHECK(uplink.subscribe("sherlock/resource/led:power/state"));
+    run(200);
+    s_delivered.clear();
+    espBroker_broadcastMessage(theirs);
+    run(200);
+    CHECK(contains(s_delivered, "sherlock/resource/led:power/state=1"));
+    CHECK(uplink.unsubscribe("sherlock/resource/led:power/state"));
+    run(200);
+    s_delivered.clear();
+    espBroker_broadcastMessage(theirs);
+    run(200);
+    CHECK(s_delivered.empty());
+    // More than the parent keeps: it widens and nothing is lost.
+    std::vector<std::string> asked;
+    for (int i = 0; i < 160; ++i)
+        asked.push_back("sherlock/resource/v" + std::to_string(i) + "/state");
+    for (const std::string &filter : asked)
+        CHECK(uplink.subscribe(filter.c_str()));
+    run(2000);
+    s_delivered.clear();
+    espBroker_broadcastMessage(text("sherlock/resource/v159/state", "9"));
+    run(200);
+    CHECK(contains(s_delivered, "sherlock/resource/v159/state=9"));
+    for (const std::string &filter : asked)
+        CHECK(uplink.unsubscribe(filter.c_str()));
+    run(2000);
+
     // Limits.
     CHECK(!uplink.publish(text(std::string(193, 't'), "x")));
     CHECK(uplink.publish(text(std::string(183, 't'), "x")));

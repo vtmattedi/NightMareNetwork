@@ -4,6 +4,7 @@
 #include <Core/NightMareTypes.h>
 #include <Core/StateStore.h>
 #include <Core/SystemState.h>
+#include <Core/CommandHelp.h>
 
 #define DELIMITER (char)' '
 

@@ -270,6 +270,10 @@ bool Client::open(const Settings &settings)
     }
     lastHeardMs_ = lastPingMs_ = nowMs();
     rttMs_ = 0;
+    {
+        std::lock_guard<std::mutex> guard(sendLock_);
+        asked_.clear();
+    }
     connected_ = true;
     return true;
 }
@@ -349,16 +353,26 @@ bool Client::handleSessionFrame(const Header &header, const uint8_t *data)
         readRefusal(data, header.dataLength);
         connected_ = false;
         return false;
+    case FrameType::ACK:
+        answered(header.messageId);
+        return true;
     case FrameType::ERROR:
+    {
         // REJECTED refuses one request; the session goes on.
-        return (header.dataLength != 0 && data[0] == static_cast<uint8_t>(ErrorCode::REJECTED)) ||
-               fail("the gateway reported an error");
+        if (header.dataLength == 0 || data[0] != static_cast<uint8_t>(ErrorCode::REJECTED))
+            return fail("the gateway reported an error");
+        const std::string filter = answered(header.messageId);
+        if (!filter.empty() && onRefused_)
+            onRefused_(filter);
+        return true;
+    }
     default:
         return true;
     }
 }
 
-bool Client::sendSealed(FrameType type, const uint8_t *data, size_t length, uint16_t *messageId)
+bool Client::sendSealed(FrameType type, const uint8_t *data, size_t length, uint16_t *messageId,
+                        const char *subscribed)
 {
     std::vector<uint8_t> frame(sealedFrameSize(length));
     std::lock_guard<std::mutex> guard(sendLock_);
@@ -371,6 +385,8 @@ bool Client::sendSealed(FrameType type, const uint8_t *data, size_t length, uint
     header.dataLength = static_cast<uint16_t>(length);
     if (messageId != nullptr)
         *messageId = header.messageId;
+    if (subscribed != nullptr)
+        asked_.emplace_back(header.messageId, subscribed);
     // A frame sent in part, or sealed and not sent, breaks the sequence.
     if (up_.seal(header, version_, data, frame.data(), frame.size()) && sendAll(frame.data(), frame.size()))
         return true;
@@ -407,7 +423,20 @@ bool Client::subscribe(const char *filter)
 {
     const size_t length = strlen(filter);
     return length != 0 && length <= MaxTopicLength &&
-           sendSealed(FrameType::SUBSCRIBE, reinterpret_cast<const uint8_t *>(filter), length);
+           sendSealed(FrameType::SUBSCRIBE, reinterpret_cast<const uint8_t *>(filter), length, nullptr, filter);
+}
+
+std::string Client::answered(uint16_t messageId)
+{
+    std::lock_guard<std::mutex> guard(sendLock_);
+    for (size_t i = 0; i < asked_.size(); ++i)
+        if (asked_[i].first == messageId)
+        {
+            const std::string filter = asked_[i].second;
+            asked_.erase(asked_.begin() + i);
+            return filter;
+        }
+    return std::string();
 }
 
 bool Client::unsubscribe(const char *filter)

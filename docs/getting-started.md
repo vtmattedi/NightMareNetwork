@@ -660,10 +660,11 @@ identifyRemote.setSource("bedroom-ac", "identify");
 Invoke:
 
 ```cpp
-bool sent = identifyRemote.invoke();
+SendResult sent = identifyRemote.invoke();
 ```
 
-`true` means the request was accepted for connection.
+`sent` is true when the request was accepted for connection, and `sent.text()` says
+why when it was not (see [What set and invoke answer](modules/resources.md#what-set-and-invoke-answer)).
 
 It is not a remote execution acknowledgement.
 

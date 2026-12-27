@@ -366,6 +366,9 @@ address. It searches every channel for the parent and follows it if it moves.
 - It joins like any device, with `NM_ESPNOW_PSK`, and takes one of the parent's 64 places.
 - On every new session it sends its Last Will and its retained state, then subscribes to
   `+/resource/+/set`, `+/resource/+/invoke`, `<id>/#`, `all/console/in` and `Control/time`.
+- It asks for what its own nodes and application subscribe to as well, at most twice a second,
+  and drops a filter once nothing needs it. Within the parent's limit it widens them like any
+  node (spec SUB, see [network](network.md#subscriptions-and-the-gateways-limit)).
 - While it has no valid clock it publishes `time` on `Control/request` once a minute.
 - Topics are limited to 192 bytes, root and namespace included.
 - The parent names the session by its Last Will, so the status of a node behind it does not rename it.

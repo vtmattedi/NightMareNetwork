@@ -377,6 +377,26 @@ general built-ins
     require NM_CONSOLE_BUILTINS
 ```
 
+## HELP
+
+```text
+HELP
+```
+
+Answers `HELP` and then one command per line: the commands compiled into this
+build, followed by the ones the application added. A resolver cannot describe its
+own commands, so the application registers each:
+
+```cpp
+addCommandHelp("PUMP ON|OFF", "Runs the pump");
+```
+
+```text
+PUMP ON|OFF - Runs the pump
+```
+
+`HELP` is a built-in: a resolver never receives it.
+
 ## PING
 
 ```text

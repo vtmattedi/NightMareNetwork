@@ -118,6 +118,8 @@ public:
     size_t subscriberCount() const; // sessions with at least one subscription
     bool hasNode(const std::string &name) const;
     void snapshot(std::vector<SessionInfo> &out) const;
+    // Appends what every session is subscribed to. Server task only.
+    void filters(std::vector<std::string> &out) const;
 
 private:
     struct Session;

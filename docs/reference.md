@@ -286,7 +286,8 @@ bool hardwareConnected() const;
 ```
 
 RemoteSensor and RemoteState expose `getValue()`, `hasValue()`, and `isStale()`;
-RemoteState also exposes `setValue()`.
+RemoteState also exposes `SendResult setValue(const T &value)`. See
+[What set and invoke answer](modules/resources.md#what-set-and-invoke-answer).
 
 Hardware declarations and Resource limits:
 
@@ -496,7 +497,7 @@ bool setSource(
 
 bool clearSource();
 
-bool invoke(const std::string &payload = std::string());
+SendResult invoke(const std::string &payload = std::string());
 ```
 
 ## `NetEvent<T>`

@@ -27,6 +27,14 @@ The reference for each command is [commands.md](../../docs/protocols/commands.md
 
 `REBOOT`, `NETWORK WIFI CHANGE`, `FS DELETE` and `FS FORMAT` act at once and ask nothing. Anyone who may write to a node's console may send them.
 
+## Send results and help
+
+`RemoteState::setValue()` and `RemoteAction::invoke()` return a `SendResult`: `Sent`, or why nothing left the board. `addCommandHelp(usage, description)` adds an application's command to `HELP`.
+
+## Subscriptions
+
+A link starts at 128 filters (SUB-1) and, refused, comes down to 32 and then to what the gateway did take.
+
 ## Configs
 
 | Config | Type | What it is |
@@ -59,9 +67,8 @@ Beside those of `nmnw.yaml`: `gateway:web_dashboard` (the local web page, if the
 
 | Rules | What is missing |
 | --- | --- |
-| CON-1, CON-2, CON-11 | `HELP` |
 | SLEEP-1, SLEEP-2, SLEEP-4 | sleep, on the board that sleeps and on those that read it |
-| SEND-1 | a board sends a set or an invoke without checking that the other node, and every gateway above it (TREE-2), is online |
+| SEND-1 | a board checks the status of the node it commands, not of the gateways above it (TREE-2) |
 | SEND-3 | keeping a request until the node is back (optional) |
 | ADDR-2, ID-2 | clearing the values of resources a new firmware no longer has |
 | BRIDGE-3, BRIDGE-4 | bridges that take nodes out of the network |
@@ -70,3 +77,4 @@ Beside those of `nmnw.yaml`: `gateway:web_dashboard` (the local web page, if the
 | DEP-1 | freshness is exposed, and each application has to use it |
 | VER-1 | a test with mixed versions |
 | GW-5 | a gateway does not keep or pass on another gateway's `gateway/clients` |
+| SUB-4 | a gateway sends the retained messages of a wide filter at once, without pacing them; how many an ESP-NOW node takes that way is not measured |

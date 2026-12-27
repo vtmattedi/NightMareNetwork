@@ -4,6 +4,7 @@
 #include "DeviceIdentity.h"
 #include "DocumentPayload.h"
 #include "Storage.h"
+#include "Time.h"
 #if NM_ENABLE_SETTINGS
 #include "StateStore.h"
 #endif
@@ -365,6 +366,107 @@ bool ResourcesManager::remoteOwnerInUse(const std::string &deviceName, const Net
     return false;
 }
 
+bool ResourcesManager::commands(const NetResource &resource)
+{
+    if (resource.isOwned())
+        return false;
+    if (resource.kind_ == NetResourceType::ACTION)
+        return true;
+    return resource.kind_ == NetResourceType::VALUE &&
+           static_cast<const NetValueResource &>(resource).access_ == AccessPolicy::READ_WRITE;
+}
+
+bool ResourcesManager::ownerCommanded(const std::string &deviceName, const NetResource *exclude) const
+{
+    for (int i = 0; i < resourceCount_; ++i)
+    {
+        const NetResource *resource = resources_[i];
+        if (resource != exclude && commands(*resource) && hasResolvedSource(*resource) &&
+            resource->ownerDevice_.deviceName == deviceName)
+            return true;
+    }
+    return false;
+}
+
+void ResourcesManager::unfollowOwner(const std::string &deviceName)
+{
+    if (subscriber_ != nullptr)
+        subscriber_->unsubscribe(resolveResourceStatusTopic(deviceName));
+    for (size_t i = 0; i < ownerStatuses_.size(); ++i)
+        if (ownerStatuses_[i].owner == deviceName)
+        {
+            ownerStatuses_.erase(ownerStatuses_.begin() + i);
+            return;
+        }
+}
+
+void ResourcesManager::applyOwnerStatus(const std::string &deviceName, const std::string &message)
+{
+    size_t index = 0;
+    while (index < ownerStatuses_.size() && ownerStatuses_[index].owner != deviceName)
+        ++index;
+
+    // A cleared status says nothing, so it is the same as never having one.
+    if (message.length() == 0)
+    {
+        if (index < ownerStatuses_.size())
+            ownerStatuses_.erase(ownerStatuses_.begin() + index);
+        return;
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, message) || !doc["online"].is<bool>())
+        return;
+
+    OwnerStatus status;
+    status.owner = deviceName;
+    status.generation = doc["generation"] | "";
+    status.online = doc["online"].as<bool>();
+    status.asleep = status.online && doc["asleep"].is<JsonObject>();
+    status.sleepSince = doc["asleep"]["since"] | 0u;
+    status.sleepTtlS = doc["asleep"]["ttl_s"] | 0u;
+    status.receivedMs = static_cast<uint32_t>(NightMare::Platform::monotonicMillis());
+
+    if (index == ownerStatuses_.size())
+    {
+        ownerStatuses_.push_back(status);
+        return;
+    }
+    // GW-2: the Last Will of a gateway's earlier run can arrive after it is back.
+    const OwnerStatus &known = ownerStatuses_[index];
+    if (!status.online && known.online && !known.generation.empty() &&
+        !status.generation.empty() && known.generation != status.generation)
+        return;
+    ownerStatuses_[index] = status;
+}
+
+SendCode ResourcesManager::ownerState(const std::string &deviceName) const
+{
+    for (const OwnerStatus &status : ownerStatuses_)
+    {
+        if (status.owner != deviceName)
+            continue;
+        if (!status.online)
+            return SendCode::Offline;
+        if (!status.asleep)
+            break;
+        // SLEEP-4: overdue by a whole period, it is taken as offline.
+        if (status.sleepTtlS != 0)
+        {
+            uint64_t sleptS =
+                (static_cast<uint32_t>(NightMare::Platform::monotonicMillis()) - status.receivedMs) / 1000u;
+            if (status.sleepSince != 0 && NightMare::Time::valid())
+            {
+                const uint64_t now = static_cast<uint64_t>(NightMare::Time::now());
+                sleptS = now > status.sleepSince ? now - status.sleepSince : 0;
+            }
+            if (sleptS >= 2ull * status.sleepTtlS)
+                return SendCode::Offline;
+        }
+        return SendCode::Asleep;
+    }
+    return SendCode::Sent;
+}
+
 std::string ResourcesManager::ingressTopicFor(const NetResource &resource, const std::string &deviceName,
                                          const std::string &resourceName) const
 {
@@ -599,6 +701,8 @@ void ResourcesManager::subscribeResource(const NetResource &resource, bool inclu
         hasResolvedSource(resource))
         subscriber_->subscribe(resolveResourceManifestTopic(resource.ownerDevice_.deviceName,
                                                             DocumentFormat::MSGPACK));
+    if (commands(resource) && hasResolvedSource(resource))
+        subscriber_->subscribe(resolveResourceStatusTopic(resource.ownerDevice_.deviceName));
     const std::string ingress = ingressTopicFor(resource);
     if (ingress.length() != 0)
         subscriber_->subscribe(ingress);
@@ -615,10 +719,17 @@ void ResourcesManager::unsubscribeResource(const NetResource &resource, bool rem
         hasResolvedSource(resource))
         subscriber_->unsubscribe(resolveResourceManifestTopic(resource.ownerDevice_.deviceName,
                                                               DocumentFormat::MSGPACK));
+    if (commands(resource) && hasResolvedSource(resource) &&
+        !ownerCommanded(resource.ownerDevice_.deviceName, &resource))
+        unfollowOwner(resource.ownerDevice_.deviceName);
 }
 
 void ResourcesManager::subscribeAll()
 {
+    // The retained statuses come again with the subscriptions. One cleared while
+    // the link was down would not, so nothing from before is kept.
+    ownerStatuses_.clear();
+
     // Reinstalled on every reconnect alongside the per-resource ones: the
     // handler outlives the connection that was carrying manifests to it.
     if (manifestHandler_ != nullptr && subscriber_ != nullptr)
@@ -658,6 +769,9 @@ bool ResourcesManager::needsSubscription(const std::string &topicFilter) const
         if (!resource.isOwned() && hasResolvedSource(resource) &&
             resolveResourceManifestTopic(resource.ownerDevice_.deviceName,
                                          DocumentFormat::MSGPACK) == topicFilter)
+            return true;
+        if (commands(resource) && hasResolvedSource(resource) &&
+            resolveResourceStatusTopic(resource.ownerDevice_.deviceName) == topicFilter)
             return true;
     }
     return false;
@@ -1331,6 +1445,10 @@ void ResourcesManager::notifySourceChanged(NetResource &resource, const NetDevic
             subscriber_->unsubscribe(
                 resolveResourceManifestTopic(oldOwner.deviceName, DocumentFormat::MSGPACK));
     }
+    // The resource carries the new owner already, so it no longer counts for the old.
+    if (commands(resource) && ownerChanged && DeviceIdentity::validDeviceName(oldOwner.deviceName) &&
+        !ownerCommanded(oldOwner.deviceName, nullptr))
+        unfollowOwner(oldOwner.deviceName);
 
     if (!sourceConfigured(resource))
         return; // Registered, but not pointed at anything yet.
@@ -1342,6 +1460,8 @@ void ResourcesManager::notifySourceChanged(NetResource &resource, const NetDevic
         if (ownerChanged && !remoteOwnerInUse(newOwner, &resource))
             subscriber_->subscribe(
                 resolveResourceManifestTopic(newOwner, DocumentFormat::MSGPACK));
+        if (commands(resource))
+            subscriber_->subscribe(resolveResourceStatusTopic(newOwner));
         const std::string ingress = ingressTopicFor(resource);
         if (ingress.length() != 0)
             subscriber_->subscribe(ingress);
@@ -1918,21 +2038,29 @@ bool ResourcesManager::withdrawIdentity(const std::string &oldDeviceName)
     return withdrawn;
 }
 
-bool ResourcesManager::setValue(NetValueResource &resource, const std::string &encoded)
+SendResult ResourcesManager::setValue(NetValueResource &resource, const std::string &encoded)
 {
-    if (resource.resourceManager_ != this || encoded.length() == 0 ||
-        encoded.length() > MaxValueLength)
-        return false;
+    if (resource.resourceManager_ != this)
+        return SendCode::NotBound;
+    if (encoded.length() == 0 || encoded.length() > MaxValueLength)
+        return SendCode::BadSize;
 
     if (!resource.isOwned())
     {
         // A remote write only counts once the connection took it; otherwise the
         // caller would start an optimistic window over a request nobody sent.
-        if (resource.access_ != AccessPolicy::READ_WRITE || publisher_ == nullptr ||
-            !hasResolvedSource(resource))
-            return false;
-        return publisher_->publish(resolveResourceTopic(resource, ResourceTopicOperation::SET),
-                                   encoded, false);
+        if (resource.access_ != AccessPolicy::READ_WRITE)
+            return SendCode::NotWritable;
+        if (!hasResolvedSource(resource))
+            return SendCode::NotBound;
+        const SendCode state = ownerState(resource.ownerDevice_.deviceName);
+        if (state != SendCode::Sent)
+            return state;
+        if (publisher_ == nullptr ||
+            !publisher_->publish(resolveResourceTopic(resource, ResourceTopicOperation::SET),
+                                 encoded, false))
+            return SendCode::NotConnected;
+        return SendCode::Sent;
     }
 
     // Local truth does not depend on advertisement policy or the network.
@@ -1943,7 +2071,7 @@ bool ResourcesManager::setValue(NetValueResource &resource, const std::string &e
         publishState(resource);
         propagateToDependents(resource);
     }
-    return true;
+    return SendCode::Sent;
 }
 
 bool ResourcesManager::setAvailability(NetValueResource &resource, bool available)
@@ -2164,13 +2292,13 @@ void ResourcesManager::withdrawFromDependents(const NetValueResource &source)
     }
 }
 
-bool ResourcesManager::invoke(NetActionResource &resource, const std::string &payload)
+SendResult ResourcesManager::invoke(NetActionResource &resource, const std::string &payload)
 {
-    if (resource.resourceManager_ != this || payload.length() > MaxValueLength)
-        return false;
     // Only a remote action is dispatched; a managed one is executed instead.
-    if (resource.isOwned() || !hasResolvedSource(resource) || publisher_ == nullptr)
-        return false;
+    if (resource.resourceManager_ != this || resource.isOwned() || !hasResolvedSource(resource))
+        return SendCode::NotBound;
+    if (payload.length() > MaxValueLength)
+        return SendCode::BadSize;
 #if NM_ENABLE_ACTION_PAYLOAD_ASSERTION
     // Only against a schema this caller chose to declare. None is the normal
     // case and is never itself a failure, nor is a manifest never received.
@@ -2181,12 +2309,18 @@ bool ResourcesManager::invoke(NetActionResource &resource, const std::string &pa
         {
             LOG_WARNING("RM", "Not invoking '%s/%s': %s", resource.ownerDevice_.deviceName.c_str(),
                         resource.name_.c_str(), error.c_str());
-            return false;
+            return SendCode::BadArgs;
         }
     }
 #endif
-    return publisher_->publish(resolveResourceTopic(resource, ResourceTopicOperation::INVOKE),
-                               payload, false);
+    const SendCode state = ownerState(resource.ownerDevice_.deviceName);
+    if (state != SendCode::Sent)
+        return state;
+    if (publisher_ == nullptr ||
+        !publisher_->publish(resolveResourceTopic(resource, ResourceTopicOperation::INVOKE),
+                             payload, false))
+        return SendCode::NotConnected;
+    return SendCode::Sent;
 }
 
 bool ResourcesManager::fire(NetEventResource &resource, const std::string &encoded)
@@ -2322,8 +2456,8 @@ ActionResult ResourcesManager::executeCommand(const std::string &expression)
                 result.result = result.success ? std::string("OK") : std::string("Action failed");
             return result;
         }
-        const bool accepted = invoke(action, payload);
-        return {accepted, accepted ? std::string("OK") : std::string("Could not publish action")};
+        const SendResult sent = invoke(action, payload);
+        return {sent, sent ? std::string("OK") : std::string("Not sent: ") + sent.text()};
     };
 
     bool ambiguous = false;
@@ -2498,8 +2632,8 @@ ActionResult ResourcesManager::executeCommand(const std::string &expression)
                 return {false, std::string("Value write rejected")};
             return {true, value.encodedCurrentValue()};
         }
-        const bool accepted = value.requestEncodedValue(command.payload);
-        return {accepted, accepted ? std::string("OK") : std::string("Could not publish value")};
+        const SendResult sent = value.requestEncodedValue(command.payload);
+        return {sent, sent ? std::string("OK") : std::string("Not sent: ") + sent.text()};
     }
 
     if (verb != "INVOKE" && verb != "ACTION")
@@ -2870,6 +3004,13 @@ bool ResourcesManager::handleIngressMessage(const std::string &topic, const std:
     const std::string path = NightMare::Text::slice(topic, firstSlash + 1);
     // Manifests are a sibling subtree of resource, not a member of it, so the
     // two are told apart by prefix and never by counting segments.
+    // Read, never consumed: the application may follow the same status.
+    if (path == "status")
+    {
+        if (ownerCommanded(deviceName, nullptr))
+            applyOwnerStatus(deviceName, message);
+        return false;
+    }
     if (path == "manifest/json")
     {
         // Consumed only when a handler wants every device's manifest. The

@@ -218,3 +218,13 @@ OTA-5: {level: MUST, text: "A node has one update at a time and answers busy to 
 OTA-6: {level: MUST, text: "Receiving an image does not start it. The node waits for OTA COMMIT, checks the whole image and its signature again, and only then restarts into it."}
 OTA-7: {level: MUST, text: "A new image is on trial until it is back on the same link within 5 minutes and stays up for 30. If it fails, crashes 3 times or is told OTA ROLLBACK, the node returns to the previous image."}
 OTA-8: {level: MUST, text: "Gateways pass update topics on like any other and take no part in the update."}
+
+# --- since 1.3 ---------------------------------------------------------------
+
+# Subscriptions
+SUB-1: {level: MUST, text: "A node receives every topic it needs, however few filters its gateway keeps. When they do not fit it asks for wider ones, down to the single filter #, and it never gives a topic up."}
+SUB-2: {level: SHOULD, text: "A node widens no further than it must, in this order: <device>/resource/+/<leaf>, then +/resource/+/<leaf>, then #. It holds no filter that another of its filters covers."}
+SUB-3: {level: MUST, text: "A node acts on, and gives its application, only what it asked for, however wide the filter it holds."}
+SUB-4: {level: MUST, text: "A gateway keeps at least 32 filters for a session, delivers a message once to a session however many of its filters match, and answers every SUBSCRIBE, also a repeated one, with the retained messages that match."}
+SUB-5: {level: MUST, text: "A gateway behind another asks its parent for what its own nodes subscribe to, within SUB-1, and drops a filter once no node needs it."}
+

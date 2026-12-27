@@ -46,6 +46,11 @@ std::string resolveResourceConsumeManifestTopic(const std::string &deviceName, D
     return resolveDocumentTopic(deviceName, "manifest/consume", format);
 }
 
+std::string resolveResourceStatusTopic(const std::string &deviceName)
+{
+    return deviceName + "/status";
+}
+
 std::string resolveResourceRootTopic(const std::string &deviceName)
 {
     return deviceName + "/resource";
@@ -224,13 +229,13 @@ bool NetValueResource::setManagedHardwareConnected(bool connected)
     return true;
 }
 
-bool NetValueResource::dispatchLocalWrite(const std::string &encoded)
+SendResult NetValueResource::dispatchLocalWrite(const std::string &encoded)
 {
     if (!isOwned() && access_ != AccessPolicy::READ_WRITE)
     {
         LOG_WARNING("NET", "Attempt to set value of read-only resource '%s' owned by '%s'",
                     name_.c_str(), ownerDevice_.deviceName.c_str());
-        return false;
+        return SendCode::NotWritable;
     }
     // Checked here, bound or not, so a value set while unbound cannot later
     // turn out to be unpublishable. An empty encoding is the wire's deletion
@@ -239,7 +244,7 @@ bool NetValueResource::dispatchLocalWrite(const std::string &encoded)
     {
         LOG_WARNING("NET", "Rejected value for '%s': encoded length %u is outside 1..%u",
                     name_.c_str(), (unsigned)encoded.length(), (unsigned)NetResourceMaxPayloadLength);
-        return false;
+        return SendCode::BadSize;
     }
 #if NM_ENABLE_RESOURCES
     if (resourceManager_ != nullptr)
@@ -254,12 +259,12 @@ bool NetValueResource::dispatchLocalWrite(const std::string &encoded)
     {
         LOG_WARNING("NET", "Cannot set unbound remote value '%s' owned by '%s'",
                     name_.c_str(), ownerDevice_.deviceName.c_str());
-        return false;
+        return SendCode::NotBound;
     }
-    return true;
+    return SendCode::Sent;
 }
 
-bool NetActionResource::dispatchInvoke(const std::string &payload)
+SendResult NetActionResource::dispatchInvoke(const std::string &payload)
 {
 #if NM_ENABLE_RESOURCES
     if (resourceManager_ != nullptr)
@@ -271,7 +276,7 @@ bool NetActionResource::dispatchInvoke(const std::string &payload)
     // connection there is nothing to report success about.
     LOG_WARNING("NET", "Cannot invoke unbound action '%s' owned by '%s'",
                 name_.c_str(), ownerDevice_.deviceName.c_str());
-    return false;
+    return SendCode::NotBound;
 }
 
 bool NetEventResource::dispatchFire(const std::string &encoded)
