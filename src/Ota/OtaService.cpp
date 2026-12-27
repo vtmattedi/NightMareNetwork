@@ -95,8 +95,11 @@ public:
 
     void probe()
     {
-        running_ = esp_ota_get_running_partition();
-        next_ = esp_ota_get_next_update_partition(nullptr);
+        // Finding the running slot looks up a flash mapping, which on ESP-IDF 5 a PSRAM stack may not do.
+        NightMare::TaskMemory::onInternalStack([this] {
+            running_ = esp_ota_get_running_partition();
+            next_ = esp_ota_get_next_update_partition(nullptr);
+        });
         available_ = running_ != nullptr && next_ != nullptr && next_ != running_ &&
                      next_->type == ESP_PARTITION_TYPE_APP;
     }

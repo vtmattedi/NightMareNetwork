@@ -9,7 +9,8 @@
 //
 // One thing still needs an internal stack: mapping flash into the address space
 // (esp_partition_mmap, and so esp_ota_begin/end/set_boot_partition and
-// mark_app_valid). onInternalStack() runs such a call on a short-lived task.
+// mark_app_valid), and on ESP-IDF 5 so does esp_ota_get_running_partition() and
+// whatever calls it. onInternalStack() runs such a call on a short-lived task.
 
 #include <NightMare/Features.h>
 #include <esp_attr.h>
