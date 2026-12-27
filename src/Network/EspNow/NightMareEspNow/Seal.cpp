@@ -1,3 +1,9 @@
+// ESP-IDF renames GCM to its own functions through its mbedTLS configuration, which a PlatformIO
+// library is not given. Say it before Core/Crypto.h reads any mbedTLS header. See Tcp/NmTcpCodec.cpp.
+#if defined(ESP_PLATFORM) && !defined(MBEDTLS_CONFIG_FILE)
+#define MBEDTLS_CONFIG_FILE "mbedtls/esp_config.h"
+#endif
+
 #include "Seal.h"
 #include <Core/Crypto.h>
 #include <string.h>
