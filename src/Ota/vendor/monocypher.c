@@ -51,17 +51,8 @@
 // with this software.  If not, see
 // <https://creativecommons.org/publicdomain/zero/1.0/>
 
-// NightMareNetwork local change (the only one): compile this file only when the OTA
-// stream service is enabled, so projects that do not use it do not carry it. Upstream
-// is Monocypher 4.0.2, unmodified below this guard.
-#ifndef NM_OTA_HOST_TEST
-#if defined(__has_include)
-#if __has_include(<NightMareConfig.h>)
-#include <NightMareConfig.h>
-#endif
-#endif
-#endif
-#if defined(NM_OTA_HOST_TEST) || (defined(NM_ENABLE_OTA_STREAM) && NM_ENABLE_OTA_STREAM)
+// Monocypher 4.0.2, unmodified. Always compiled: a C file cannot read NightMareConfig.h,
+// which may be C++, and the linker leaves out what a build does not use.
 #include "monocypher.h"
 
 #ifdef MONOCYPHER_CPP_NAMESPACE
@@ -2965,4 +2956,3 @@ int crypto_aead_unlock(u8 *plain_text, const u8  mac[16], const u8 key[32],
 #ifdef MONOCYPHER_CPP_NAMESPACE
 }
 #endif
-#endif // NM_ENABLE_OTA_STREAM
