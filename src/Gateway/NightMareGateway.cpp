@@ -17,7 +17,6 @@
 #include <Gateway/HardwareTrace.h>
 #include <Network/EspNow/NightMareEspNow/Auth.h>
 #include <Gateway/GatewayState.h>
-#include <Gateway/GatewayRecovery.h>
 #include <Gateway/GatewayNode.h>
 #include <Gateway/GatewayResources.h>
 #include <Core/StateStore.h>
@@ -80,7 +79,6 @@ static std::string s_lastPublishedNetwork;
 // Set when something cleared our own retained status, network or clients topic
 // on the broker; publishGatewayProjection() then reasserts all three.
 static std::atomic<bool> s_projectionStale{false};
-static GatewayRecovery s_gatewayRecovery;
 static std::atomic<NightMareGatewayState> s_gatewayState{NightMareGatewayState::Stopped};
 static std::atomic<bool> s_enabled{true}; // cleared by "gateway off", see NightMareGateway_enable()
 
@@ -507,20 +505,11 @@ static void onMessage(const void *sender, NightMare::Message message)
         return;
     }
 
-    if (sender == nullptr && message.persistent)
-    {
-        std::vector<NightMare::Message> recovered;
-        if (s_gatewayRecovery.consume(message, recovered))
-        {
-            for (NightMare::Message &will : recovered)
-                onMessage(nullptr, std::move(will));
-            // Client projections are recovery-internal. Gateway presence must
-            // still reach local ESP-NOW subscribers so their retained
-            // candidate can be invalidated by the generation-matched LWT.
-            if (topicMatchesPattern(message.topic, "+/gateway/clients"))
-                return;
-        }
-    }
+    // Another gateway's client list is for readers that show the network. When
+    // that gateway goes offline nothing is published for its nodes: its own
+    // status says it, and readers work out the rest (spec GW-7, TREE-2).
+    if (sender == nullptr && topicMatchesPattern(message.topic, "+/gateway/clients"))
+        return;
 
     // A retained broker status is older than a live authenticated child
     // session. Never let an offline replay overwrite the gateway-owned truth.

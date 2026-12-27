@@ -162,18 +162,19 @@ ROUTE-5: {level: SHOULD, text: "A node that can use several links tries them in 
 
 # Gateways
 GW-1: {level: MUST, text: "A gateway is a node with kind gateway, and also publishes gateway/network (what it offers and whether its way up works) and gateway/clients (its sessions), both retained."}
-GW-2: {level: MUST, text: "A gateway makes a random generation at each start and puts it in its status, its Last Will, gateway/network and gateway/clients. Readers only compare it for equality."}
+GW-2: {level: MUST, text: "A gateway makes a random generation at each start and puts it in its status, its Last Will, gateway/network and gateway/clients. Readers only compare it for equality, and ignore an offline status whose generation is not that of the online one."}
 GW-3: {level: MUST, text: "On connecting, a gateway publishes what it holds, then its status, gateway/network and gateway/clients, and only then subscribes."}
 GW-4: {level: MUST, text: "A gateway passes what a child publishes to the broker and to every other child subscribed to it, on any link, and never back to the sender."}
 GW-5: {level: MUST, text: "A gateway keeps the last retained message of each topic and gives it to a child that subscribes later. An empty retained message removes it."}
 GW-6: {level: MUST, text: "gateway/clients lists each session with its id, name, link and exact Last Will."}
-GW-7: {level: MUST, text: "When a gateway goes offline, readers and other gateways apply the Last Wills in its gateway/clients once, and only if the generation of both documents is the same."}
+GW-7: {level: MUST, text: "A gateway publishes the Last Will only of nodes that log in to it directly, never of nodes further in. When a gateway goes offline nobody publishes a status for its nodes: readers work it out with TREE-2."}
 GW-8: {level: MUST, text: "While a child has a session, its gateway ignores a retained status for it that comes from above."}
 GW-9: {level: MUST, text: "A gateway whose status, gateway/network or gateway/clients is cleared publishes it again, and also all three at least once a minute."}
 GW-10: {level: MUST, text: "A gateway offers the gateway:* resources of nmnw.yaml: the sensors always, and a switch for each link it serves."}
 GW-11: {level: MUST, text: "A gateway refuses any remote request that would cut its own way up, because nobody could undo it."}
 GW-12: {level: MUST, text: "A gateway may reach the network through another gateway. It logs in as a node, and the parent publishes only that gateway's Last Will; readers work out the nodes behind it with TREE-2."}
 GW-13: {level: MUST, text: "gateway/network and gateway/clients stay as they were when a gateway dies. Whether it is online is only in its status."}
+GW-14: {level: MUST, text: "A gateway that loses its way up changes nothing for its nodes. If one dies meanwhile, the gateway publishes that when its way up returns."}
 
 # Using resources of other nodes
 USE-1: {level: MUST, text: "A node that uses resources of other nodes publishes manifest/consume/msgpack, retained, listing each one it declares and where it is connected, or that it is not."}

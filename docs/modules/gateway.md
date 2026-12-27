@@ -329,11 +329,17 @@ republishes all three on its next tick. It also reasserts them every
 `GATEWAY_REASSERT_INTERVAL_MS` (default 60000), so a clear it could not observe
 is repaired within a minute.
 
-Every bridge also implements the backend recovery projection. It caches
-retained client snapshots from other gateways. A matching-generation gateway
-LWT applies those LastWills once. Repeated LWT delivery is idempotent, and an
-offline event from an older generation cannot invalidate a newer online
-generation.
+Each layer speaks only for the one directly inside it. The broker publishes a
+gateway's Last Will, and a gateway publishes those of the nodes that log in to
+it, never of nodes further in. When a gateway goes offline nobody publishes a
+status for its nodes: a reader treats a node as reachable only if it and every
+gateway above it are online (spec GW-7, TREE-2). Its nodes' retained statuses
+stay as they were.
+
+A gateway that loses its uplink changes nothing for its nodes (spec GW-14):
+their link to it keeps working, and only `gateway:uplink` tells. If one dies
+meanwhile, its Last Will stays in the vault and is published when the uplink
+returns.
 
 The gateway id in an ESP-NOW beacon is discovery correlation only. The PSK
 handshake and encrypted session remain the authentication boundary.

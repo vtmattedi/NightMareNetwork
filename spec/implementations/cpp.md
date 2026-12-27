@@ -54,3 +54,19 @@ Beside those of `nmnw.yaml`: `gateway:web_dashboard` (the local web page, if the
 ## Build option without signature check
 
 `NM_ENABLE_OTA_ARDUINO` accepts an image from the local network without checking who signed it (against OTA-2). It is for the bench only.
+
+## Not done yet
+
+| Rules | What is missing |
+| --- | --- |
+| CON-1, CON-2, CON-11 | `HELP` |
+| SLEEP-1, SLEEP-2, SLEEP-4 | sleep, on the board that sleeps and on those that read it |
+| SEND-1 | a board sends a set or an invoke without checking that the other node, and every gateway above it (TREE-2), is online |
+| SEND-3 | keeping a request until the node is back (optional) |
+| ADDR-2, ID-2 | clearing the values of resources a new firmware no longer has |
+| BRIDGE-3, BRIDGE-4 | bridges that take nodes out of the network |
+| TYPE-1 | checking that a node's resources match the types it lists |
+| INFO-1 | `info.runtime`, which is for programs |
+| DEP-1 | freshness is exposed, and each application has to use it |
+| VER-1 | a test with mixed versions |
+| GW-5 | a gateway does not keep or pass on another gateway's `gateway/clients` |

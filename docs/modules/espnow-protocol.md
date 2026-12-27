@@ -459,8 +459,7 @@ the will and wins. The other order would let a late `offline` overwrite the new
 move takes, which is what happened.
 
 The will is forgotten once published, and `gateway/clients` is republished
-without the sessions, so another gateway's recovery does not apply it again when
-this one later goes offline.
+without the sessions, so it no longer lists the devices that left.
 
 ### Why the tag
 

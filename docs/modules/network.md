@@ -283,10 +283,10 @@ frozen for the network contract:
 The gateway MQTT LWT is its `status` document with `online=false` and the
 current generation. On reconnect it publishes locally owned retained state,
 then gateway status/network/client state, and only then subscribes for broker
-replay. A recovery consumer applies the cached LastWills of connected clients
-once for a matching-generation gateway offline event. Repeated delivery is
-idempotent, and an older-generation offline event cannot invalidate a newer
-online generation. LastWill payload is an exact byte array; consumers must not
+replay. When a gateway goes offline nobody publishes a status for its nodes:
+readers treat them as unreachable from the gateway's own status (spec GW-7,
+TREE-2). An offline status whose generation is not that of the online one is
+old and is ignored. LastWill payload is an exact byte array; consumers must not
 reinterpret it as text.
 
 ## TCP link to a gateway

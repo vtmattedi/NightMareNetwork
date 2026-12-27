@@ -20,18 +20,19 @@ cases:
   - {id: route-4-a, rule: ROUTE-4, since: "1.2", what: behaviour, when: "a gateway announces it is ready but the login fails", then: "the node stays on MQTT"}
   - {id: route-5-a, rule: ROUTE-5, since: "1.2", what: behaviour, when: "the gateway of a service set to TCP then MQTT stops", then: "the service carries on over MQTT"}
   - {id: gw-1-a, rule: GW-1, since: "1.2", what: behaviour, when: "a gateway connects", then: "status, gateway/network and gateway/clients are published retained"}
-  - {id: gw-2-a, rule: GW-2, since: "1.2", what: behaviour, when: "a gateway restarts", then: "its documents carry another generation"}
+  - {id: gw-2-a, rule: GW-2, since: "1.2", what: behaviour, when: "the offline status of an earlier generation arrives after the gateway has restarted", then: "the gateway stays online"}
   - {id: gw-3-a, rule: GW-3, since: "1.2", what: behaviour, when: "a gateway reconnects while the broker holds an old state of a child", then: "the gateway publishes the newer state before it receives the old one"}
   - {id: gw-4-a, rule: GW-4, since: "1.2", what: behaviour, when: "a TCP child publishes a state that an ESP-NOW child subscribes to", then: "the ESP-NOW child and the broker get it, and the sender does not"}
   - {id: gw-5-a, rule: GW-5, since: "1.2", what: behaviour, when: "a child subscribes to a state published an hour ago", then: "it gets that state, marked retained"}
   - {id: gw-6-a, rule: GW-6, since: "1.2", what: behaviour, when: "a child logs in and sets its Last Will", then: "gateway/clients is published again with that child and will"}
-  - {id: gw-7-a, rule: GW-7, since: "1.2", what: behaviour, when: "the offline status of an earlier generation arrives after the gateway has restarted", then: "nothing is marked offline"}
+  - {id: gw-7-a, rule: GW-7, since: "1.2", what: behaviour, when: "a gateway with three nodes loses power", then: "only the gateway's status changes, and readers show the three nodes as unreachable"}
   - {id: gw-8-a, rule: GW-8, since: "1.2", what: behaviour, when: "the broker replays an old offline status of a connected child", then: "the child stays online"}
   - {id: gw-9-a, rule: GW-9, since: "1.2", what: behaviour, when: "someone clears the retained status of a connected gateway", then: "it is back at the gateway's next turn"}
   - {id: gw-10-a, rule: GW-10, since: "1.2", what: behaviour, when: "gateway:downlink:tcp is set to false", then: "TCP children are told goodbye as LINK-10 says, and ESP-NOW children stay"}
   - {id: gw-11-a, rule: GW-11, since: "1.2", what: behaviour, when: "GATEWAY DISABLE arrives on console/in", then: "the gateway answers an error and keeps running"}
   - {id: gw-12-a, rule: GW-12, since: "1.2", what: behaviour, when: "a gateway behind another loses power", then: "its parent publishes one offline status, and readers show the nodes behind it as unreachable"}
   - {id: gw-13-a, rule: GW-13, since: "1.2", what: behaviour, when: "a gateway loses power", then: "its gateway/network still says online, and readers show it offline from its status"}
+  - {id: gw-14-a, rule: GW-14, since: "1.2", what: behaviour, when: "the internet goes down and a node behind the gateway loses power", then: "the other nodes behind the gateway see it offline at once, and the broker when the gateway is back"}
   - {id: use-1-a, rule: USE-1, since: "1.2", what: behaviour, when: "a controller has an input door that is not connected yet", then: "its consume manifest lists door with bound false and an empty device and resource"}
   - {id: use-2-a, rule: USE-2, since: "1.2", what: behaviour, when: "door is moved from Mycroft/door to Moriarty/door", then: "the consume manifest is published with Moriarty"}
   - {id: use-3-a, rule: USE-3, since: "1.2", what: behaviour, when: "a person sets a light on and its owner never answers", then: "the light shows on for 5 s at most, then its last reported state"}
