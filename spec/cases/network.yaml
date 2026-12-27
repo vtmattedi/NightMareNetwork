@@ -31,6 +31,7 @@ cases:
   - {id: gw-10-a, rule: GW-10, since: "1.2", what: behaviour, when: "gateway:downlink:tcp is set to false", then: "TCP children are told goodbye as LINK-10 says, and ESP-NOW children stay"}
   - {id: gw-11-a, rule: GW-11, since: "1.2", what: behaviour, when: "GATEWAY DISABLE arrives on console/in", then: "the gateway answers an error and keeps running"}
   - {id: gw-12-a, rule: GW-12, since: "1.2", what: behaviour, when: "a gateway behind another loses power", then: "its parent publishes one offline status, and readers show the nodes behind it as unreachable"}
+  - {id: gw-13-a, rule: GW-13, since: "1.2", what: behaviour, when: "a gateway loses power", then: "its gateway/network still says online, and readers show it offline from its status"}
   - {id: use-1-a, rule: USE-1, since: "1.2", what: behaviour, when: "a controller has an input door that is not connected yet", then: "its consume manifest lists door with bound false and an empty device and resource"}
   - {id: use-2-a, rule: USE-2, since: "1.2", what: behaviour, when: "door is moved from Mycroft/door to Moriarty/door", then: "the consume manifest is published with Moriarty"}
   - {id: use-3-a, rule: USE-3, since: "1.2", what: behaviour, when: "a person sets a light on and its owner never answers", then: "the light shows on for 5 s at most, then its last reported state"}

@@ -322,10 +322,10 @@ subscribes to `#`. Consequently retained broker replay cannot precede the
 gateway-owned truth. A retained device status from MQTT is ignored while the
 same named device has a live authenticated session.
 
-The gateway keeps its own `status` and `gateway/network` present for as long as
-it is connected. It sees an empty retained publish on either topic (a manual
+The gateway keeps its own `status`, `gateway/network` and `gateway/clients` present
+for as long as it is connected. It sees an empty retained publish on any of them (a manual
 clear, the backend's "Erase all retained", a broker that lost its store) and
-republishes both on its next tick. It also reasserts both every
+republishes all three on its next tick. It also reasserts them every
 `GATEWAY_REASSERT_INTERVAL_MS` (default 60000), so a clear it could not observe
 is repaired within a minute.
 

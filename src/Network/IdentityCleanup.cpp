@@ -51,7 +51,7 @@ IdentityCleanupResult processPendingIdentityCleanup()
         // The hardware/* documents are only published by older firmware.
         static const char *const Documents[] = {
             "info", "hardware/msgpack", "hardware/json", "telemetry/system",
-            "telemetry/network", "manifest/json", "manifest/consume/json",
+            "telemetry/network", "ota/state", "manifest/json", "manifest/consume/json",
             // A gateway's announcement and client list: left behind, devices
             // would keep choosing a gateway id that no longer exists.
             "gateway/network", "gateway/clients"};

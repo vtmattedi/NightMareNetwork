@@ -20,7 +20,7 @@ The reference for each command is [commands.md](../../docs/protocols/commands.md
 | `GATEWAY ESPNOW GET`, `GATEWAY TRACE ...`, `GATEWAY MQTT GET, TEST, LINKDEBUG` | diagnostics | gateway |
 | `OTA DATA <sid> <offset> <crc32> <base64>` | one piece of an update over the serial port | updates |
 | `CONFIG LIST` | the configs as a table for people | configs |
-| `>list`, `>manifest`, `>raw`, and `> <name> source, advertise, poll` | inspect and adjust resources | resources |
+| `>list`, `>manifest`, `>raw`, `>drop <name>`, and `> <name> source, advertise, poll` | inspect and adjust resources | resources |
 | `FS LIST, READ, STATUS, DELETE, FORMAT -p` | the files on the board. `FORMAT` erases them all | console built-ins |
 | `HTTPSERVER ...`, `WS ...` | the optional local servers | HTTP, WebSocket |
 | `TEST "<text>"` | shows how the older parser reads a line | console built-ins |

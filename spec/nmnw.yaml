@@ -117,6 +117,9 @@ documents:
       software: object      # since 1.1: {id, version?}; the program this node runs; online status only
       host: string          # since 1.1: address of the node publishing this one; only on hosted nodes
       types: array          # since 1.1: names from types.yaml
+      generation: string    # since 1.2: only on a gateway, new at each start
+      schema: integer       # since 1.2: 1, only on a gateway
+      id: string            # since 1.2: same as address, only on a gateway; so is device
     via_transports: [MQTT, ESP_NOW, TCP, ZIGBEE, BLE]
     kinds: [gateway, service, bridge]                    # bridge since 1.2
 
@@ -162,7 +165,7 @@ documents:
   gateway_clients:          # since 1.2
     format: json
     required: {schema: 1, id: string, generation: string, clients: array}
-    client: {id: string, name: string, connected: boolean, transport: "espnow or tcp", last_will: object}
+    client: {id: string, name: string, connected: boolean, transport: "espnow or tcp; absent means espnow", last_will: object}
     last_will: {topic: string, retained: boolean, payload: "array of bytes, exactly as given"}
 
   telemetry_heartbeat:      # since 1.2
@@ -245,7 +248,7 @@ timing:
   offline_after_ttls: 2     # since 1.2: a sleeping node is offline after this many times its ttl_s
   stale_after_periods: 2    # a value is stale after this many advertise periods of silence
   requested_value_ms: 5000  # since 1.2: how long a requested value may be shown unconfirmed (USE-3)
-  gateway_reassert_ms: 60000  # since 1.2 (GW-9)
+  gateway_reassert_ms: 60000  # since 1.2 (GW-9), at most this
   heartbeat_period_s: {min: 15, max: 86400, default: 15}   # since 1.2 (TEL-4)
   ota: {quiet_s: 4, pause_after_s: 120, drop_after_s: 600, reconnect_within_s: 300, healthy_for_s: 1800, crashes: 3}   # since 1.2
 

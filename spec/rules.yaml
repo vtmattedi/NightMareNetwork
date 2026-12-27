@@ -169,16 +169,17 @@ GW-5: {level: MUST, text: "A gateway keeps the last retained message of each top
 GW-6: {level: MUST, text: "gateway/clients lists each session with its id, name, link and exact Last Will."}
 GW-7: {level: MUST, text: "When a gateway goes offline, readers and other gateways apply the Last Wills in its gateway/clients once, and only if the generation of both documents is the same."}
 GW-8: {level: MUST, text: "While a child has a session, its gateway ignores a retained status for it that comes from above."}
-GW-9: {level: MUST, text: "A gateway whose status or gateway/network is cleared publishes it again, and also both at least once a minute."}
+GW-9: {level: MUST, text: "A gateway whose status, gateway/network or gateway/clients is cleared publishes it again, and also all three at least once a minute."}
 GW-10: {level: MUST, text: "A gateway offers the gateway:* resources of nmnw.yaml: the sensors always, and a switch for each link it serves."}
 GW-11: {level: MUST, text: "A gateway refuses any remote request that would cut its own way up, because nobody could undo it."}
 GW-12: {level: MUST, text: "A gateway may reach the network through another gateway. It logs in as a node, and the parent publishes only that gateway's Last Will; readers work out the nodes behind it with TREE-2."}
+GW-13: {level: MUST, text: "gateway/network and gateway/clients stay as they were when a gateway dies. Whether it is online is only in its status."}
 
 # Using resources of other nodes
 USE-1: {level: MUST, text: "A node that uses resources of other nodes publishes manifest/consume/msgpack, retained, listing each one it declares and where it is connected, or that it is not."}
 USE-2: {level: MUST, text: "A node publishes its consume manifest again when an input is connected, moved or removed, and on every connect."}
 USE-3: {level: MUST, text: "A requested value may be shown before the owner confirms it, for 5 s at most. After that the owner's state is what counts."}
-MIR-1: {level: MUST, text: "A value with depends_on is the same value as the resource it names on the same node, has the same type and is read-only. It follows every update of that resource."}
+MIR-1: {level: MUST, text: "A value with depends_on is the same value as the resource it names on the same node, has the same type and is read-only. It follows every update of that resource, which does not itself depend on another."}
 MIR-2: {level: MUST, text: "When that resource stops having a value, so does the one that depends on it, and its retained state is cleared."}
 
 # Identity
@@ -215,4 +216,4 @@ OTA-4: {level: MUST, text: "The node being updated sets the pace: it asks for ra
 OTA-5: {level: MUST, text: "A node has one update at a time and answers busy to another. ota/state, retained, says how far it is, so a sender that restarts can go on."}
 OTA-6: {level: MUST, text: "Receiving an image does not start it. The node waits for OTA COMMIT, checks the whole image and its signature again, and only then restarts into it."}
 OTA-7: {level: MUST, text: "A new image is on trial until it is back on the same link within 5 minutes and stays up for 30. If it fails, crashes 3 times or is told OTA ROLLBACK, the node returns to the previous image."}
-OTA-8: {level: MUST, text: "Gateways pass update topics on like any other and keep nothing about them."}
+OTA-8: {level: MUST, text: "Gateways pass update topics on like any other and take no part in the update."}

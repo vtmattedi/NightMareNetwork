@@ -297,7 +297,8 @@ reinterpret it as text.
 - Needs `NM_ESPNOW_PSK` in `creds.h`: one network key for both links.
 - Off until told where the gateway is: `CONFIG SET nightmare:connection:tcp_host <address>`, then
   `NETWORK TCP ENABLE`. `NM_TCP_GATEWAY_HOST` and `NM_TCP_AUTO` are the first boot's defaults.
-- While enabled and connected it comes first in the `AUTO` order: TCP, ESP-NOW, MQTT. A saved
+- When a link has to be chosen it comes first in the `AUTO` order: TCP, ESP-NOW, MQTT. With `AUTO` a board
+  stays on the link that works; it returns to a better one only if that one is its preferred link. A saved
   preference still wins, so a board that prefers MQTT needs `NETWORK TRANSPORT SET TCP`.
 - It holds the Last Will only while it is the transport, as ESP-NOW does.
 - One message is at most 8192 bytes, topic included. A larger manifest is not published over it.

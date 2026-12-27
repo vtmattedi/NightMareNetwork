@@ -77,8 +77,8 @@ static const GatewayUplink *s_uplink = nullptr;
 static bool s_uplinkStarted = false;
 static std::string s_lastPublishedClients;
 static std::string s_lastPublishedNetwork;
-// Set when something cleared our own retained status or network topic on the
-// broker; publishGatewayProjection() then reasserts both.
+// Set when something cleared our own retained status, network or clients topic
+// on the broker; publishGatewayProjection() then reasserts all three.
 static std::atomic<bool> s_projectionStale{false};
 static GatewayRecovery s_gatewayRecovery;
 static std::atomic<NightMareGatewayState> s_gatewayState{NightMareGatewayState::Stopped};
@@ -496,6 +496,17 @@ static void onMessage(const void *sender, NightMare::Message message)
     gwCount(sender != nullptr ? g_gatewayStats.msgsFromLocal : g_gatewayStats.msgsFromRemote);
     message.direction = sender != nullptr ? NightMare::Direction::LOCAL_TO_REMOTE : NightMare::Direction::REMOTE_TO_LOCAL;
 
+    // Our own retained presence was tombstoned (manual clear, "erase all
+    // retained", a broker that lost its store). Reassert it instead of waiting
+    // for the next reconnect.
+    if (sender == nullptr && message.persistent && message.payload.empty() &&
+        (message.topic == GatewayState::statusTopic() || message.topic == GatewayState::networkTopic() ||
+         message.topic == GatewayState::clientsTopic()))
+    {
+        s_projectionStale.store(true, std::memory_order_release);
+        return;
+    }
+
     if (sender == nullptr && message.persistent)
     {
         std::vector<NightMare::Message> recovered;
@@ -509,16 +520,6 @@ static void onMessage(const void *sender, NightMare::Message message)
             if (topicMatchesPattern(message.topic, "+/gateway/clients"))
                 return;
         }
-    }
-
-    // Our own retained presence was tombstoned (manual clear, "erase all
-    // retained", a broker that lost its store). Reassert it instead of waiting
-    // for the next reconnect.
-    if (sender == nullptr && message.persistent && message.payload.empty() &&
-        (message.topic == GatewayState::statusTopic() || message.topic == GatewayState::networkTopic()))
-    {
-        s_projectionStale.store(true, std::memory_order_release);
-        return;
     }
 
     // A retained broker status is older than a live authenticated child
@@ -678,15 +679,17 @@ static void publishGatewayProjection()
 #endif
     std::vector<GatewayChild> children;
     snapshotChildren(children);
-    const std::string clients = GatewayState::clientsJson(children);
-    if (clients != s_lastPublishedClients && s_uplink->publish(retainedMessage(GatewayState::clientsTopic(), clients)))
-        s_lastPublishedClients = clients;
-    // The broker copy of status/network can vanish without us noticing, so
-    // also reassert both periodically.
+    // The broker copies can vanish without us noticing, so they are also
+    // reasserted periodically.
     static uint32_t s_lastReassertMs = 0;
     const uint32_t nowMs = (uint32_t)(esp_timer_get_time() / 1000);
     const bool stale = s_projectionStale.load(std::memory_order_acquire);
     const bool due = nowMs - s_lastReassertMs >= GATEWAY_REASSERT_INTERVAL_MS;
+    if (stale || due)
+        s_lastPublishedClients.clear();
+    const std::string clients = GatewayState::clientsJson(children);
+    if (clients != s_lastPublishedClients && s_uplink->publish(retainedMessage(GatewayState::clientsTopic(), clients)))
+        s_lastPublishedClients = clients;
     if (stale || due)
     {
         if (s_uplink->publish(retainedMessage(GatewayState::statusTopic(), GatewayState::statusJson(true))))
