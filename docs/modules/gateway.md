@@ -280,7 +280,8 @@ timers) keep internal stacks.
 
 Mapping flash (`esp_partition_mmap`, and therefore `esp_ota_begin`,
 `esp_ota_end`, `esp_ota_set_boot_partition` and
-`esp_ota_mark_app_valid_cancel_rollback`) still needs an internal stack. The
+`esp_ota_mark_app_valid_cancel_rollback`) still needs an internal stack, and on
+ESP-IDF 5 so does `esp_ota_get_running_partition` and whatever calls it. The
 library's OTA already does this. Application code that maps flash from one of
 the tasks above wraps the call:
 
