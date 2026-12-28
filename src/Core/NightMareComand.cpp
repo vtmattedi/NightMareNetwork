@@ -1462,7 +1462,7 @@ NightMareResults handleNightMareCommand(const std::string &message, NightmareCon
             { JsonDocument doc; doc["preferred"] = NightMare::ConnectionTypeName(NightMare::GetPreferredConnection()); doc["active"] = NightMare::ConnectionTypeName(NightMare::GetActiveConnection()); doc["state"] = NightMare::ConnectionStateName(NightMare::GetConnectionState()); finishJson(doc, true); }
             else if (action == "SET")
             {
-                NightMare::ConnectionType connection;
+                NightMare::ConnectionType connection = NightMare::ConnectionType::AUTO;
                 const bool known = parseConnection(parsedMsg.args[2], connection);
                 JsonDocument doc;
                 const bool ok = known && NightMare::SelectConnection(connection);
