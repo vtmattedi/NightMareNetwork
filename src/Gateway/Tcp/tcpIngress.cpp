@@ -111,7 +111,7 @@ bool start()
     config.heartbeatMs = NM_GATEWAY_TCP_HEARTBEAT_MS;
     config.sendQueueLimit = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ? NM_GATEWAY_TCP_SEND_QUEUE
                                                                            : NM_GATEWAY_TCP_SEND_QUEUE_INTERNAL;
-    if (esp_efuse_mac_get_default(config.gatewayId) != ESP_OK)
+    if (esp_read_mac(config.gatewayId, ESP_MAC_EFUSE_FACTORY) != ESP_OK)
         return false;
     const Tcp::ServerHooks hooks = {publish, GatewayIngress_retained, delivered, nowMs, randomBytes, allocate, release, room};
     if (!s_server.configure(config, hooks))

@@ -75,7 +75,8 @@ bool DeviceIdentity::begin()
     if (initialized_)
         return true;
     uint8_t macBytes[6] = {};
-    if (esp_efuse_mac_get_default(macBytes) != ESP_OK)
+    // Not esp_efuse_mac_get_default(): it writes 8 bytes on chips with 802.15.4 (C6, H2, S31).
+    if (esp_read_mac(macBytes, ESP_MAC_EFUSE_FACTORY) != ESP_OK)
         return false;
     uint64_t mac = 0;
     std::memcpy(&mac, macBytes, sizeof(macBytes));
